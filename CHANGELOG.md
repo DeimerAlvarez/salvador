@@ -1,5 +1,58 @@
 # Changelog
 
+## 1.6.0
+
+### Added
+
+* Quality of the fit of each line: Q = rms(observed - best fit) x SNR on the pixels of the chi2
+  region (the best fit is the K2 synthetic at the final abundance, or with `CALC_BEST = n` the
+  synthetics of the fit interpolated at it). Q ~ 1: the best fit reproduces the profile within
+  the noise; Q >> 1: it does not (a blend, bad pixels or emission spikes, a failed normalization,
+  a wavelength shift, or a profile that the synthetic cannot reproduce), and sigma_fit, which
+  assumes residuals = noise, is too small. Not computed for `ISOR`.
+* `.fit` files: new column `QFIT` (Q, 99.99 when not available) after `SIGFIT`, the flag -6 (REJ.
+  FIT QUALITY) and the line in the header. The files of the previous versions are still read and
+  merged (QFIT 99.99).
+* Keyword `Q_MAX` (default 5; 0 = not used): a line with Q > `Q_MAX` is not used for the
+  abundances (flag -6). It is checked after the EWR and before `SIGMA_FIT_MAX` and
+  `COG_SLOPE_MIN`, for the lines of `ABU`, `ABU_GF`, and `ABUF`. Unlike the saturated lines (flag
+  -4), the lines with flag -6 are not used also when they are the only ones of their species: a
+  note is printed for such a species. A warning is printed for the lines used with Q > 5 (when
+  `Q_MAX` is larger, or 0).
+* `salvador-merge`: `--q-max` (default 5, 0 = not used) for `--flags recalc`.
+
+Tested on the giant of M54 (GIRAFFE HR18), the 7 PEPSI giants of NGC 6749 and two UVES spectra of
+the Omega Cen giant 43241: the median Q of the usable lines is 0.9-1.3 for PEPSI and M54 and 2.2-2.7
+for UVES (1.6-2.1 with `NPIX_RV = 2`: the lines are shifted by a few tenths of km/s), and Q grows
+with the strength of the line (median ~3 for EW > 150 mA). With `Q_MAX = 5` no line is rejected in
+M54, 5 of ~400 in NGC 6749 (e.g. emission spikes in the fit region of 7r Fe I 8598.8, used before;
+a failed normalization at 7r 7723.2) and 18 of 276 in the UVES spectra (e.g. a failed
+normalization at 4647.4, A(Fe) = 8.0; lines with Q > 5 in both spectra, probably blends). [Fe/H]
+changes by 0.01 dex at most. Q is relative to the noise: at SNR ~ 200, Q = 5 is an rms of 2.5%, so
+in high-SNR spectra also small mismatches reject a line (K I 7699 of the UVES spectrum, Q = 6.6, an
+asymmetric blue wing: no K abundance, with a note); use a larger `Q_MAX` if needed.
+
+### Fixed
+
+* Plots: the tick labels of the wavelength axis of the zoom panel overlapped in the narrow fit
+  regions of the weak lines (e.g. 4642.20, 4642.25 and 4642.30 in the 0.25 A region of Sm II
+  4642.2), and the ticks coincided below 0.2 A. The step of the ticks (0.01-2 A) is now chosen so
+  that the labels, centred on them, do not overlap and stay inside the panel (one tick if no step
+  gives two).
+* Errors due to the atmospheric parameters of a line with an initial variation of the abundance in
+  the linelist: the fits with the changed parameters started from the model abundance + (A - abu0),
+  i.e. without the initial variation (e.g. for Li of a Li-rich giant, +3 dex in the linelist,
+  A(Li) = 3.09: from A(Li) = 0.09), and needed many steps or went out of limit (error 99.99). They
+  start from the final abundance again (in that star: d_Teff = 0.26, d_logg = 0.03 instead of 99.99).
+  The lines without an initial variation are not affected.
+* A synthetic spectrum of `synth_out/` that cannot be used is deleted and computed again, with a
+  warning: before, a file left empty or truncated by an interrupted run (e.g. stopped during the
+  synthesis of the whole spectrum for `NORM = 2`) was reused by every later run, and the lines that
+  needed it stopped with an error (e.g. `ValueError: not enough values to unpack`). The file must
+  have two numeric columns, increasing wavelengths, and cover its spectral range (the K2 synthetics
+  cover it within 0.015 A). A synthetic just computed by K2 that cannot be used stops the line with
+  an error message.
+
 ## 1.5.0
 
 ### Added

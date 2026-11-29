@@ -19,7 +19,7 @@ The atmospheric parameters must be known: salvador does not determine them.
 It works in automatic or interactive mode, analyses several lines in parallel (automatic mode),
 and writes a PDF with the fit of every line.
 
-> **Status:** 1.5.0. The full manual is [docs/salvador_instructions.pdf](docs/salvador_instructions.pdf).
+> **Status:** 1.6.0. The full manual is [docs/salvador_instructions.pdf](docs/salvador_instructions.pdf).
 
 
 ## Requirements
@@ -130,7 +130,9 @@ sigma-clipping); `keep` uses those of the `.fit` files. The lines are selected b
 reduced EW and, if given, the slope of the curve of growth (`--ewr-min`, `--slope-min`, as
 `EWR_MIN` and `COG_SLOPE_MIN`; `--slope-min 0`: not used, the default of `salvador` since 1.5.0)
 or, with `--ewr MIN MAX`, by the reduced EW (as `EWR_MAX`), and in both cases by the error due to
-the noise of the profile (`--sigma-fit-max`, as `SIGMA_FIT_MAX`, default 0.20 dex); as in
+the noise of the profile (`--sigma-fit-max`, as `SIGMA_FIT_MAX`, default 0.20 dex) and by the
+quality of the fit (`--q-max`, as `Q_MAX`, default 5; lines of files before 1.6.0 are not judged
+by it); as in
 `salvador`, the saturated lines of a species without other usable lines are kept. The `.fit` files of any version can be merged (they
 are read by the names of their columns). The abundances are computed with the same functions
 as `salvador`.

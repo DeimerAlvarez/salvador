@@ -34,6 +34,7 @@ def interp_in_abundance(abu_new, abu, spectra):
 
 MISSING_SIGMA = 99.999      # profile error not available (as summary.MISSING_SIGMA)
 SIGMA_STEP = 0.2            # dex: synthetics at the best abundance +- SIGMA_STEP (as CALC_BEST)
+MISSING_Q = 99.99           # fit-quality ratio not available (as summary.MISSING_Q)
 DER_SNR_NOISE = 1.482602 / np.sqrt(6.0)     # noise / median |2 f_i - f_(i-2) - f_(i+2)| (Gaussian noise)
 MIN_DER_PIXELS = 10         # second differences needed by der_snr
 
@@ -342,6 +343,27 @@ def convolve_gauss2(wave_syn, syn, res):
     return bbb
 
 
+def fit_quality(fity: np.ndarray, best: np.ndarray, snr: float) -> float:
+    """NEW (1.6.0): fit-quality ratio Q = rms(observed - best fit) * SNR on the pixels of the chi2
+    region. Q ~ 1: the best fit reproduces the profile within the noise; Q >> 1: it does not (a
+    blend, bad pixels or a failed normalization in the region, a wavelength shift, or a profile
+    that the synthetic cannot reproduce), and sigma_fit, which assumes residuals = noise, is too
+    small.
+
+    Args:
+        fity: Observed flux on the pixels of the chi2 region.
+        best: Best-fit synthetic on the same pixels.
+        snr: Signal-to-noise ratio near the line.
+
+    Returns:
+        Q (at most 99.98), or MISSING_Q if the SNR is not available or there are fewer than 3 pixels.
+    """
+    if fity.size < 3 or not (np.isfinite(snr) and snr > 0):
+        return MISSING_Q
+    q = float(np.sqrt(np.mean((fity - best) ** 2)) * snr)
+    return min(q, MISSING_Q - 0.01) if np.isfinite(q) else MISSING_Q
+
+
 def der_snr(segments: Sequence[np.ndarray]) -> float:
     """Signal-to-noise ratio of the flux of one or more contiguous segments (DER_SNR, Stoehr et al.
     2008, ADASS XVII, ASP Conf. Ser.; ST-ECF Newsletter 42).
@@ -423,7 +445,8 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     ans = 'y' (final fit, plot saved) the best-fit and +-0.2 dex synthetics are computed with K2.
     Returns (abundance, EW, SNR, chi2 of the fine grid, inputs for the Monte Carlo, data for the plot).
     NEW: the data for the plot also hold 'sigma_fit', the error of the abundance due to the noise of
-    the profile (profile_sigma; 99.999 if not available)."""
+    the profile (profile_sigma; 99.999 if not available), and NEW (1.6.0) 'q_fit', the fit-quality
+    ratio (fit_quality; 99.99 if not available)."""
     if window is None:      # window of the line (passed by measure_line)
         window = cfg.window
     fit11 = kwargs.get('wind_l1')
@@ -645,11 +668,17 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     wl_syn2 = wl_best.value if do_best else wl_syn2
     fake = fl_best.value if do_best else fake
 
+    ### NEW (1.6.0): fit-quality ratio Q on the pixels of the chi2 region(s), with the best fit (the
+    ### K2 synthetic at the final abundance, or the synthetics of the fit interpolated at it). Not
+    ### for ISOR, as sigma_fit.
+    q_fit = fit_quality(fity, np.interp(fitx, wl_syn2, fake), SNR) if type_abu != 'ISOR' else MISSING_Q
+
     plot_data = {"wl_syn": wl_syn, "fl_syn1": syn1, "fl_syn2": syn2, "xfit": wl_syn2, "bestfit": fake,
     "xspec": norm_dop2.spectral_axis, "yspec": norm_dop2.flux,
     "fit1": fit1, "fit2": fit2, "line": line, "abund": abu3_plot, "chi": chis_plot,
     "abu_fin": abu_fin, "elem": elem, "wv_left": wv_left, "wv_right": wv_right,
-    "window": window, "type_norm": cfg.type_norm, "type_abu": type_abu, "sigma_fit": sigma_fit}
+    "window": window, "type_norm": cfg.type_norm, "type_abu": type_abu, "sigma_fit": sigma_fit,
+    "q_fit": q_fit}
 
     if fit11 is not None:
         plot_data['fit1_new'] = fit11

@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from salvador.elements import (abu_absolute, abundance_link, define_abu0, get_element_symbol, read_solar_data,
+from salvador.elements import (abu_absolute, abundance_link, abundance_variation, define_abu0, get_element_symbol, read_solar_data,
                                solar_table_path, strip_ion, symbol_map)
 from salvador.k2_interface import add_delta_entry, read_delta_file, write_name_syn
 from salvador.spectra_io import (grid_name_fields, grid_name_matches, is_line_in_grid, model_name_codes,
@@ -142,3 +142,14 @@ def test_grid_selection_uses_one_wavelength_range(capsys):
     assert 'wavelength ranges' in capsys.readouterr().out
     names, _, _ = select_grid_synthetics(GRID[:2] + [GRID[0]], CODES, 'Ca', 6500.0)
     assert len(names) == 2                              # the same abundance is used once
+
+
+@pytest.mark.parametrize('delta', [0.0, 3.0, -0.5])
+def test_variation_of_the_final_abundance(settings, delta):
+    # FIX: the reruns for the parameter errors start from the final abundance. With an initial
+    # variation in the linelist (e.g. +3 dex for Li in a Li-rich giant, A(Li) = 3.09) they started
+    # from Abu - abu0 = 0.56, i.e. A(Li) = 0.09, and the errors were 99.99
+    abu0 = define_abu0(3, 1, -1.5, delta, 'Li')
+    variation = abundance_variation(3.09, abu0, delta)
+    assert define_abu0(3, 1, -1.5, variation, 'Li') == pytest.approx(3.09)
+    assert variation == pytest.approx(3.09 - (abundance_link['Li'] - 1.5))

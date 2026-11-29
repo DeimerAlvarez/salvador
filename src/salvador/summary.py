@@ -16,6 +16,8 @@ FLAG_EW = -1        # rejected by the reduced EW (EWR_MIN, EWR_MAX)
 FLAG_SLOPE = -4     # NEW (1.4.0): rejected by the slope of the curve of growth (COG_SLOPE_MIN)
 FLAG_SIGMA = -5     # NEW: rejected by the sensitivity of the profile to the abundance (SIGMA_FIT_MAX)
 MISSING_SIGMA = 99.999      # profile error not available (no SNR, no synthetics around the fit)
+FLAG_Q = -6        # NEW (1.6.0): rejected by the quality of the fit (Q_MAX)
+MISSING_Q = 99.99  # fit-quality ratio not available (no SNR, isotopic ratios)
 SATURATION_SLOPE = 0.35     # NEW: COG slope that separates the saturated lines in saturation_check
 
 
@@ -36,11 +38,17 @@ def sigma_available(sigma: float) -> bool:
     return bool(np.isfinite(sigma)) and sigma != MISSING_SIGMA
 
 
+def q_available(q: float) -> bool:
+    """True if the fit-quality ratio is a number (not 99.99 and not NaN)."""
+    return bool(np.isfinite(q)) and q != MISSING_Q
+
+
 def ew_selection_flag(ew: float, line: float, slope: float, ewr_min: float, ewr_max: float,
                       slope_min: float | None, sigma_fit: float = MISSING_SIGMA,
-                      sigma_max: float | None = None) -> int:
-    """Flag of a line from its strength and from the sensitivity of its profile: 0 (kept),
-    FLAG_EW (-1), FLAG_SIGMA (-5) or FLAG_SLOPE (-4), checked in this order.
+                      sigma_max: float | None = None, q_fit: float = MISSING_Q,
+                      q_max: float | None = None) -> int:
+    """Flag of a line from its strength, the quality of its fit and the sensitivity of its profile:
+    0 (kept), FLAG_EW (-1), FLAG_Q (-6), FLAG_SIGMA (-5) or FLAG_SLOPE (-4), checked in this order.
 
     NEW (1.4.0). The line is rejected (-1) if its reduced EW, log(EW/lambda), is below ewr_min or
     above ewr_max, or if the EW is 0 (K2 did not find the line); NEW: then, if sigma_max is given,
@@ -48,7 +56,9 @@ def ew_selection_flag(ew: float, line: float, slope: float, ewr_min: float, ewr_
     than sigma_max (the profile hardly changes with the abundance); then, if slope_min is given,
     it is rejected (-4) if the slope of its curve of growth is below slope_min. A line without EW
     (99.99) is not judged by its strength; a line without slope or profile error (99.999 or NaN)
-    is not judged by them.
+    is not judged by them. NEW (1.6.0): after the EWR, if q_max is given, the line is rejected (-6)
+    if its fit-quality ratio Q is larger than q_max (the best fit does not reproduce the profile;
+    sigma_fit assumes it does, so Q is checked first); a line without Q (99.99) is not judged by it.
 
     Args:
         ew: Equivalent width [mA] (99.99 = not available).
@@ -58,11 +68,15 @@ def ew_selection_flag(ew: float, line: float, slope: float, ewr_min: float, ewr_
         slope_min: Minimum slope, or None (not used: default, or EWR_MAX given).
         sigma_fit: Error of the abundance due to the noise of the profile [dex] (99.999 = not available).
         sigma_max: Largest sigma_fit, or None (not used).
+        q_fit: Fit-quality ratio rms(observed - best fit) x SNR (99.99 = not available).
+        q_max: Largest Q, or None (not used).
     """
     if ew != MISSING:
         ewr = reduced_ew(ew, line)
         if ewr == MISSING or not ewr_min <= ewr <= ewr_max:
             return FLAG_EW
+    if q_max is not None and q_available(q_fit) and q_fit > q_max:
+        return FLAG_Q
     if sigma_max is not None and sigma_available(sigma_fit) and sigma_fit > sigma_max:
         return FLAG_SIGMA
     if ew != MISSING and slope_min is not None and slope_available(slope) and slope < slope_min:
@@ -71,14 +85,16 @@ def ew_selection_flag(ew: float, line: float, slope: float, ewr_min: float, ewr_
 
 
 def describe_ew_selection(ewr_min: float, ewr_max: float, slope_min: float | None,
-                          sigma_max: float | None = None) -> str:
-    """One line describing the selection of the lines by their strength and by the sensitivity
-    of their profile (printed and written in the header of the .fit files)."""
-    sigma = f'; profile error <= {sigma_max:.2f} dex' if sigma_max is not None else ''
+                          sigma_max: float | None = None, q_max: float | None = None) -> str:
+    """One line describing the selection of the lines by their strength, the quality of their fit
+    (NEW 1.6.0) and the sensitivity of their profile (printed and written in the header of the .fit
+    files)."""
+    extra = f'; fit quality Q <= {q_max:.1f}' if q_max is not None else ''
+    extra += f'; profile error <= {sigma_max:.2f} dex' if sigma_max is not None else ''
     if slope_min is None:
-        return f'EWR from {ewr_min:.2f} to {ewr_max:.2f}{sigma} (COG slope not used)'
+        return f'EWR from {ewr_min:.2f} to {ewr_max:.2f}{extra} (COG slope not used)'
     return (f'EWR >= {ewr_min:.2f} and COG slope >= {slope_min:.2f} (EWR <= {ewr_max:.2f} for the very strong lines; '
-            f'saturated lines used only for the species without other lines){sigma}')
+            f'saturated lines used only for the species without other lines){extra}')
 
 
 def saturation_check(abu: np.ndarray, slope: np.ndarray, slope_ref: float = SATURATION_SLOPE,
@@ -127,6 +143,22 @@ def use_saturated_species(nelem: np.ndarray, flag_line: np.ndarray, label: str =
             print(f"Note{f' ({label})' if label else ''}: {name} ({nel:.2f}): all its lines are saturated (COG slope < "
                   f"COG_SLOPE_MIN): {np.count_nonzero(saturated)} line(s) used anyway")
     return flags
+
+
+def species_rejected_by_fit_quality(nelem: np.ndarray, flag_line: np.ndarray, label: str = '') -> list[float]:
+    """NEW (1.6.0): the species whose usable lines were all rejected by the quality of the fit
+    (flag -6, no line with flag 0): they get no abundance. Unlike the saturated lines (flag -4,
+    use_saturated_species) they are not used anyway: the synthetic does not reproduce their
+    profile. A note is printed for each of them. Returns their codes."""
+    flags = np.asarray(flag_line, dtype=int)
+    nelem = np.asarray(nelem, dtype=float)
+    lost = [float(nel) for nel in np.unique(nelem)
+            if np.any(flags[nelem == nel] == FLAG_Q) and not np.any(flags[nelem == nel] == 0)]
+    for nel in lost:
+        name = get_element_symbol(nel, symbol_map)
+        print(f"Note{f' ({label})' if label else ''}: {name} ({nel:.2f}): all its lines rejected by the fit quality "
+              f"(Q > Q_MAX, flag -6): no abundance; check the plots, or set a larger Q_MAX")
+    return lost
 
 
 def _mean_valid(values: np.ndarray) -> float:

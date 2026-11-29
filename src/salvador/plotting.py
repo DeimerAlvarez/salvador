@@ -58,6 +58,51 @@ def wavelength_ticks(x0: float, x1: float, max_labels: int = 10) -> tuple[np.nda
     return aligned, 5.0
 
 
+# steps [A] of the ticks of the zoom panel and decimals of their labels
+ZOOM_STEPS = ((0.01, 2), (0.02, 2), (0.05, 2), (0.1, 1), (0.2, 1), (0.25, 2), (0.5, 1), (1.0, 0), (2.0, 0))
+LABEL_GAP = 1.2         # distance between two labels of the zoom panel, in label widths
+DIGIT_EM = 0.64         # width of a digit in units of the font size (DejaVu Sans: 0.636)
+
+
+def label_width(value: float, decimals: int, fontsize: float) -> float:
+    """Width [pt] of a tick label: digits DIGIT_EM wide, the point half of it."""
+    text = f'{value:.{decimals}f}'
+    return fontsize * DIGIT_EM * (len(text) - 0.5 * text.count('.'))
+
+
+def zoom_ticks(x0: float, x1: float, width_pt: float, fontsize: float = 12.0) -> tuple[list[float], int]:
+    """Major ticks of the wavelength axis of the zoom panel and the decimals of their labels.
+
+    NEW: the step is the smallest of ZOOM_STEPS whose labels, centred on the ticks, are separated by
+    LABEL_GAP labels and are inside the panel, with at least two ticks; if no
+    step gives two, the one tick nearest to the centre. Before, three ticks at multiples of 0.1 (first,
+    middle, last): in the narrow regions of the weak lines (e.g. 0.25 A for Sm II 4642.2) the labels,
+    0.05 A apart, overlapped, and below 0.2 A the ticks coincided.
+
+    Args:
+        x0, x1: Limits of the axis [A].
+        width_pt: Width of the panel [pt].
+        fontsize: Size of the labels [pt].
+
+    Returns:
+        (ticks, decimals of the labels).
+    """
+    single = None
+    for step, decimals in ZOOM_STEPS:
+        label = label_width(x1, decimals, fontsize) * (x1 - x0) / width_pt     # width of a label [A]
+        k0 = int(np.ceil((x0 + label / 2) / step - 1e-9))
+        k1 = int(np.floor((x1 - label / 2) / step + 1e-9))
+        ticks = [round(k * step, 4) for k in range(k0, k1 + 1)]
+        if len(ticks) >= 2 and step >= LABEL_GAP * label:
+            return ticks, decimals
+        if single is None and len(ticks) == 1:
+            single = (ticks, decimals)
+    if single is not None:
+        return single
+    centre = (x0 + x1) / 2
+    return [round(centre, 2)], 2
+
+
 def format_axes(ax):
     """Style of an axis: ticks inside on all sides, minor ticks, thick frame."""
     ax.tick_params(which='major', direction='in', length=8, top=True, right=True, labelsize=12)
@@ -264,29 +309,17 @@ class PlotManager:
         self.vline_zoom.set_label(f'{elem} {line:.3f}')
         self.ax3.legend(loc='best', frameon=True, edgecolor='k')
 
-        # 4. Update the limits and ticks of the x axis
-        def def_ticks(ff1, ff2):
-            """Three ticks (multiples of 0.1, inside the interval ff1-ff2): first, middle, last."""
-            tick_min = np.round(np.ceil(ff1 / 0.1) * 0.1, 2)
-            tick_max = np.round(np.floor(ff2 / 0.1) * 0.1, 2)
-            if tick_min <= ff1:
-                tick_min = round(tick_min + 0.1, 2)
-            if tick_max >= ff2:
-                tick_max = round(tick_max - 0.1, 2)
-            tick_mid = np.round((tick_min + tick_max) / 2.0, 2)
-            return [tick_min, tick_mid, tick_max]
-
-        if fit1_new is not None:
-            self.ax3.set_xlim(fit1 - 0.01, fit2_new + 0.01)
-            xticks = def_ticks(fit1, fit2_new)
-            self.ax3.set_xticks(xticks)
-        else:
-            self.ax3.set_xlim(fit1 - 0.01, fit2 + 0.01)
-            xticks = def_ticks(fit1, fit2)
-            self.ax3.set_xticks(xticks)
-        # NEW (1.4.0): first and last label inside the panel (the last one was cut at the right edge)
-        for tick, align in zip(self.ax3.xaxis.get_major_ticks(), ('left', 'center', 'right')):
-            tick.label1.set_horizontalalignment(align)
+        # 4. Update the limits and ticks of the x axis. NEW: ticks whose labels do not overlap
+        # (zoom_ticks), centred and inside the panel
+        x0, x1 = fit1 - 0.01, (fit2_new if fit1_new is not None else fit2) + 0.01
+        self.ax3.set_xlim(x0, x1)
+        width_pt = self.fig.get_figwidth() * self.ax3.get_position().width * 72
+        xticks, decimals = zoom_ticks(x0, x1, width_pt)
+        self.ax3.set_xticks(xticks)
+        self.ax3.xaxis.set_major_formatter(FormatStrFormatter(f'%.{decimals}f'))
+        self.ax3.xaxis.set_minor_locator(AutoMinorLocator())
+        for tick in self.ax3.xaxis.get_major_ticks():
+            tick.label1.set_horizontalalignment('center')
 
         overall_min = np.nanmin(np.concatenate((yspec_cut, bestfit_cut)))
         overall_max = np.nanmax(np.concatenate((yspec_cut, bestfit_cut)))

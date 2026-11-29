@@ -77,6 +77,7 @@ KEYWORDS = {
     'EWR_MAX':      ('ewr_max',        float, None),    # maximum reduced EW; if given, it replaces COG_SLOPE_MIN (1.4.0)
     'COG_SLOPE_MIN': ('cog_slope_min', float, None),    # minimum slope of the curve of growth (K2), when EWR_MAX is not given (optional)
     'SIGMA_FIT_MAX': ('sigma_fit_max', float, 0.20),    # largest error [dex] of the abundance from the noise of the profile (0 = not used)
+    'Q_MAX':        ('q_max',          float, 5.0),     # NEW (1.6.0): largest fit-quality ratio rms(obs - best fit) x SNR (0 = not used)
     'EP_MIN':       ('ep_min',         float, 0.0),     # minimum excitation potential [eV]
     'EP_MAX':       ('ep_max',         float, 10.0),    # maximum excitation potential [eV]
     'VERBOSE':      ('verbose',        int,   0),       # 0 or 1
@@ -112,6 +113,7 @@ class Config:
     ewr_max: Optional[float] = None
     cog_slope_min: Optional[float] = None
     sigma_fit_max: float = 0.20
+    q_max: float = 5.0
     ep_min: float = 0.0
     ep_max: float = 10.0
     verbose: int = 0
@@ -158,6 +160,11 @@ class Config:
         """NEW: largest error of the abundance due to the noise of the profile (SIGMA_FIT_MAX, see
         fitting.profile_sigma); None if SIGMA_FIT_MAX = 0 (not used)."""
         return self.sigma_fit_max if self.sigma_fit_max > 0 else None
+
+    def q_selection(self) -> Optional[float]:
+        """NEW (1.6.0): largest fit-quality ratio Q (Q_MAX, see fitting.fit_quality); None if
+        Q_MAX = 0 (not used)."""
+        return self.q_max if self.q_max > 0 else None
 
 
 VMAC_NAMES = ('VF05', 'D14', 'B16', 'C08')     # relations of rotation.VMAC_RELATIONS
@@ -238,6 +245,8 @@ def load_config(path='input.salvador'):
         sys.exit(f"Error: COG_SLOPE_MIN cannot be negative in {path} (found {cfg.cog_slope_min})")
     if cfg.sigma_fit_max < 0:
         sys.exit(f"Error: SIGMA_FIT_MAX cannot be negative in {path} (found {cfg.sigma_fit_max})")
+    if cfg.q_max < 0:
+        sys.exit(f"Error: Q_MAX cannot be negative in {path} (found {cfg.q_max})")
     if cfg.ewr_max is not None and cfg.ewr_max <= cfg.ewr_min:
         sys.exit(f"Error: EWR_MAX ({cfg.ewr_max}) must be larger than EWR_MIN ({cfg.ewr_min}) in {path}")
     return cfg

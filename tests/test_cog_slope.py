@@ -201,10 +201,10 @@ def test_merge_old_and_new_fit_files(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert 'without the COG slope' in proc.stdout
     header = [r for r in (tmp_path / 'merged.fit').read_text().splitlines() if r.startswith('#SPECTRUM')][0]
-    assert header.split()[5:8] == ['EWR', 'SLOPE', 'SIGFIT'] and 'COG slope >= 0.75' in (tmp_path / 'merged.fit').read_text()
+    assert header.split()[5:9] == ['EWR', 'SLOPE', 'SIGFIT', 'QFIT'] and 'COG slope >= 0.75' in (tmp_path / 'merged.fit').read_text()
     merged = {r[1]: r for r in rows(tmp_path / 'merged.fit')}
-    assert len(merged) == 7 and all(len(r) == 15 for r in merged.values())
-    assert merged['6000.000'][5:8] == ['-5.00', '99.999', '99.999'] and merged['6000.000'][-1] == '1'   # old: EWR only
+    assert len(merged) == 7 and all(len(r) == 16 for r in merged.values())
+    assert merged['6000.000'][5:9] == ['-5.00', '99.999', '99.999', '99.99'] and merged['6000.000'][-1] == '1'   # old: EWR only
     assert merged['7461.519'][-1] == '-4'      # Fe I, slope 0.738 < 0.75: rejected (6000.000 is usable)
     assert merged['7555.597'][-1] == '1'       # Ni I, slope 0.540: the only Ni line, used anyway
     assert 'Ni (28.00): all its lines are saturated' in proc.stdout
@@ -277,11 +277,11 @@ def test_parameter_errors_of_saturated_lines(tmp_path, slope):
     run = run_salvador(path, {**env, **({'FAKE_K2_SLOPE': slope} if slope else {})})
     assert run.returncode == 0, run.output
     header = [r for r in (path / f'{STAR}.fit').read_text().splitlines() if r.startswith('#SPECTRUM')][0].split()
-    assert header[11:14] == ['d_Teff', 'd_logg', 'd_vt']
+    assert header[12:15] == ['d_Teff', 'd_logg', 'd_vt']
     for r in rows(path / f'{STAR}.fit'):
         if r[3] != '99.99':
-            assert r[11:13] == ['99.99', '99.99'], r                     # Teff and logg: attempted
-            assert r[13] == ('99.99' if float(r[4]) > 50 else '0.00'), r  # vt only for EW > 50 mA
+            assert r[12:14] == ['99.99', '99.99'], r                     # Teff and logg: attempted
+            assert r[14] == ('99.99' if float(r[4]) > 50 else '0.00'), r  # vt only for EW > 50 mA
 
 
 def test_ewr_max_replaces_the_slope(tmp_path):
@@ -291,7 +291,7 @@ def test_ewr_max_replaces_the_slope(tmp_path):
     set_keyword(path, 'COG_SLOPE_MIN', '0.35')
     run = run_salvador(path, {**env, 'FAKE_K2_SLOPE': '0.20'})
     assert run.returncode == 0, run.output
-    assert 'EWR from -6.00 to -4.40; profile error <= 0.20 dex (COG slope not used)' in run.output
+    assert 'EWR from -6.00 to -4.40; fit quality Q <= 5.0; profile error <= 0.20 dex (COG slope not used)' in run.output
     assert [r[:6] + r[7:] for r in rows(path / f'{STAR}.fit')] == [r[:6] + r[7:] for r in rows(EXPECTED_SUBSET / f'{STAR}.fit')]
 
 

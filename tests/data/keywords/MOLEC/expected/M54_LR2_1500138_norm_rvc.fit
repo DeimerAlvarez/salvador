@@ -5,9 +5,11 @@
 #   FLAG = -3  (REJ. ABU)
 #   FLAG = -4  (REJ. COG SLOPE)
 #   FLAG = -5  (REJ. PROFILE SENSITIVITY)
-#   SELECTION: EWR from -6.00 to -4.40; profile error <= 0.20 dex (COG slope not used)
+#   FLAG = -6  (REJ. FIT QUALITY)
+#   SELECTION: EWR from -6.00 to -4.40; fit quality Q <= 5.0; profile error <= 0.20 dex (COG slope not used)
 #   EWR = log(EW/lambda); SLOPE = d log(EW/lambda) / d A(X) from K2 (99.999 = not available)
 #   SIGFIT = error of ABU due to the noise of the profile [dex] (99.999 = not available)
+#   QFIT = rms(observed - best fit) x SNR in the fit region (~1: good fit; 99.99 = not available)
 #---------------------------------------
-#SPECTRUM                           LINE   ELEM    ABU      EW     EWR   SLOPE  SIGFIT      EP  log_gf    eMC  flag_line
-M54_LR2_1500138_norm_rvc        4323.500   6.00   6.22   99.99   99.99  99.999   0.067  99.999  99.999   0.01   1
+#SPECTRUM                           LINE   ELEM    ABU      EW     EWR   SLOPE  SIGFIT   QFIT      EP  log_gf    eMC  flag_line
+M54_LR2_1500138_norm_rvc        4323.500   6.00   6.22   99.99   99.99  99.999   0.067   0.59  99.999  99.999   0.01   1

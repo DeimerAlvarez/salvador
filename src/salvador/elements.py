@@ -103,6 +103,19 @@ def define_abu0(nelem, alpha, met, delta, elem):
     return abu0 + delta
 
 
+def abundance_variation(abu: float, abu0: float, delta: float) -> float:
+    """Variation of the abundance abu with respect to the abundance of the model atmosphere, as in
+    the names of the synthetics (write_name_syn). abu0 = define_abu0(..., delta) includes the
+    initial variation delta of the linelist, so the variation is abu - abu0 + delta.
+
+    Args:
+        abu: Absolute abundance A(X).
+        abu0: Abundance of the line with its initial variation (define_abu0).
+        delta: Initial variation of the linelist [dex].
+    """
+    return abu - abu0 + delta
+
+
 def abu_absolute(elem, abu_fin, met):
     """Absolute abundance from a value relative to the Sun: + solar value + [M/H] (Fe: + solar
     value only). Rounded to 0.01 dex. Used for the abundances in the names of grid synthetics."""

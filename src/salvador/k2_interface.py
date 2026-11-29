@@ -478,6 +478,44 @@ def write_name_syn(met, alpha, teff, logg, vt, l1, l2, file_abu_var, type_abu, z
     return name_syn
 
 
+SYN_COVER_TOL = 0.1     # A: a synthetic of K2 covers its window w1-w2 within ~0.015 A
+MIN_SYN_POINTS = 10     # points of a usable synthetic (a 5 A window of K2 has > 300)
+
+
+def read_synthetic(path: Path, w1: float, w2: float) -> tuple[np.ndarray | None, np.ndarray | None, str | None]:
+    """Read a synthetic spectrum of K2 and check that it can be used.
+
+    NEW: a file left truncated or empty by an interrupted run (e.g. stopped during the synthesis of
+    the whole spectrum for NORM = 2) was reused from synth_out/ by every later run, which then
+    stopped with 'ValueError: not enough values to unpack'. The file must have two numeric
+    columns, at least MIN_SYN_POINTS rows, increasing wavelengths, and cover w1-w2 (within
+    SYN_COVER_TOL).
+
+    Args:
+        path: The .nb file.
+        w1: First wavelength of the window [A].
+        w2: Last wavelength of the window [A].
+
+    Returns:
+        (wavelengths, fluxes, None), or (None, None, a short description of the problem).
+    """
+    try:
+        xs, ys = (np.atleast_1d(np.asarray(a, dtype=float)) for a in read_two_columns(path))
+    except (OSError, ValueError, IndexError) as exc:
+        return None, None, f'not readable ({type(exc).__name__})'
+    if xs.size < MIN_SYN_POINTS or xs.size != ys.size:
+        problem = f'{xs.size} points'
+    elif not (np.all(np.isfinite(xs)) and np.all(np.isfinite(ys))):
+        problem = 'non-numeric values'
+    elif np.any(np.diff(xs) <= 0):
+        problem = 'wavelengths not increasing'
+    elif xs[0] > w1 + SYN_COVER_TOL or xs[-1] < w2 - SYN_COVER_TOL:
+        problem = f'covers {xs[0]:.2f}-{xs[-1]:.2f} A instead of {w1}-{w2} A'
+    else:
+        return xs, ys, None
+    return None, None, problem
+
+
 def autok(param1, delta, window):
     """Synthetic spectrum computed by K2 (SYNTHE) for the line of param1, with the abundance of the
     element changed by delta, in a window around the line. A spectrum already in synth_out/ is
@@ -529,11 +567,18 @@ def autok(param1, delta, window):
     # 2. Ensure the output directory exists before doing anything else.
     output_dir.mkdir(exist_ok=True)
 
-    # 3. Check if the FINAL file already exists at the destination.
+    # 3. Check if the FINAL file already exists at the destination. NEW: a file that cannot be used
+    # (e.g. left truncated by an interrupted run) is deleted and computed again.
+    xs = None
     if destination_file_path.exists():
-        if cfg.verbose == 1:
+        xs, ys0, problem = read_synthetic(destination_file_path, w1, w2)
+        if problem:
+            print(f"WARNING: the synthetic spectrum {SYNTH_OUT.name}/{name_syn} cannot be used ({problem}; "
+                  f"e.g. left by an interrupted run): it is computed again.")
+            destination_file_path.unlink()
+        elif cfg.verbose == 1:
             print("Synthetic spectrum already exists.")
-    else:
+    if xs is None:
         written_el = get_element_symbol(zcode, symbol_map)
         if cfg.verbose == 1:    #TO_ADJUST
             print(f"Calling k2: A({written_el}) = {abu0 + delta - float(param1['delta']):.2f}")
@@ -559,9 +604,11 @@ def autok(param1, delta, window):
                 f"See the K2 messages above (in parallel mode: {WORK_DIR.name}/worker_*.log) and the "
                 f"K2 input in {Path.cwd() / 'input.k2'}; common causes: a wrong path in linelist.xkur, "
                 f"a missing model atmosphere, or the Kurucz executables not found.")
-
-
-    xs, ys0 = read_two_columns(SYNTH_OUT / name_syn)    # SPEED: faster reader
+        xs, ys0, problem = read_synthetic(destination_file_path, w1, w2)
+        if problem:
+            raise RuntimeError(f"The synthetic spectrum '{name_syn}' computed by K2 cannot be used ({problem}). "
+                f"See the K2 messages above (in parallel mode: {WORK_DIR.name}/worker_*.log); a common cause is a "
+                f"full disk.")
 
     spec_tmp = Spectrum(spectral_axis=xs*u.AA, flux=ys0*u.count)
     xs, ys0 = spec_tmp.spectral_axis, spec_tmp.flux

@@ -34,7 +34,8 @@ from . import __version__
 from .config import EWR_MAX_DEFAULT, Config, cfg
 from .fit_files import ERR_COLS, FIT_COLS, fit_file_header, read_fit_rows, read_fit_table, replace_flag_column
 from .plotting import fe_diagnostic_plot
-from .summary import describe_ew_selection, ew_selection_flag, star_abundance_rows, use_saturated_species
+from .summary import (describe_ew_selection, ew_selection_flag, species_rejected_by_fit_quality, star_abundance_rows,
+                      use_saturated_species)
 
 ### solar references: choice of salvador-merge -> name (column of solar_abu.txt = choice + 1, the
 ### value of SOLAR_REF in input.salvador)
@@ -44,6 +45,7 @@ COLS_BASE = list(FIT_COLS)         # NEW (1.4.0): with EWR and SLOPE
 COLS_ERR = list(ERR_COLS)
 DEFAULT_SLOPE_MIN = 0.35            # example value of COG_SLOPE_MIN (optional in salvador)
 DEFAULT_SIGMA_MAX = 0.20            # as the default of SIGMA_FIT_MAX
+DEFAULT_Q_MAX = 5.0                 # NEW (1.6.0): as the default of Q_MAX
 
 FINAL_HEADER = ('#STAR\t\t= name of the spectrum \n'
                 '#CODE\t\t= element code in kurucz format \n'
@@ -77,6 +79,8 @@ class MergeSettings:
             as EWR_MAX and COG_SLOPE_MIN in salvador).
         sigma_max: Largest error of the abundance due to the noise of the profile (recalc only;
             NEW, as SIGMA_FIT_MAX in salvador); None: not used.
+        q_max: Largest fit-quality ratio Q (recalc only; NEW 1.6.0, as Q_MAX in salvador); None: not
+            used. Lines of files without Q (before 1.6.0) are not judged by it.
     """
     solar: int
     recalc: bool
@@ -86,12 +90,13 @@ class MergeSettings:
     ewr_max: float = EWR_MAX_DEFAULT
     slope_min: float | None = None
     sigma_max: float | None = DEFAULT_SIGMA_MAX
+    q_max: float | None = DEFAULT_Q_MAX
 
     def selection(self) -> str:
         """The selection of the lines by their strength, as written in the merged .fit file."""
         if not self.recalc:
             return 'flags of the merged .fit files (not recalculated)'
-        return describe_ew_selection(self.ewr_min, self.ewr_max, self.slope_min, self.sigma_max)
+        return describe_ew_selection(self.ewr_min, self.ewr_max, self.slope_min, self.sigma_max, self.q_max)
 
 
 def get_type_input(prompt: str, target_type: type, valid: Callable | None = None, hint: str = '') -> object:
@@ -113,8 +118,10 @@ def _ask_strength_selection(args: argparse.Namespace, settings: MergeSettings) -
     NEW (1.4.0): EWR_MIN with EWR_MAX_DEFAULT against the very strong lines and, if given, the COG
     slope (as COG_SLOPE_MIN; NEW: 0 = not used, the default of salvador), or the reduced EW only (as
     EWR_MAX). NEW: the error due to the noise of the profile (as SIGMA_FIT_MAX) from
-    --sigma-fit-max (default DEFAULT_SIGMA_MAX, 0 = not used) in both cases."""
+    --sigma-fit-max (default DEFAULT_SIGMA_MAX, 0 = not used) in both cases. NEW (1.6.0): the
+    quality of the fit (as Q_MAX) from --q-max (default DEFAULT_Q_MAX, 0 = not used)."""
     settings.sigma_max = args.sigma_fit_max if args.sigma_fit_max > 0 else None
+    settings.q_max = args.q_max if args.q_max > 0 else None
     if args.ewr is not None:
         settings.ewr_min, settings.ewr_max = args.ewr
         settings.slope_min = None
@@ -265,10 +272,12 @@ def analyze_abundances(abu_file: str, settings: MergeSettings, external_feh: tup
         for i in np.where(has_abu)[0]:
             flag_line[i] = ew_selection_flag(df['ew'].iat[i], df['line'].iat[i], df['slope'].iat[i],
                                              settings.ewr_min, settings.ewr_max, settings.slope_min,
-                                             df['sigma_fit'].iat[i], settings.sigma_max)
+                                             df['sigma_fit'].iat[i], settings.sigma_max,
+                                             df['q_fit'].iat[i], settings.q_max)
         flag_line[has_abu & (EP != 99.999) & ((EP < settings.ep[0]) | (EP > settings.ep[1]))] = -2
         if settings.slope_min is not None:      # saturated lines of the species without other lines
             flag_line = use_saturated_species(nelem, flag_line, label=ID)
+        species_rejected_by_fit_quality(nelem, flag_line, label=ID)       # NEW (1.6.0)
 
     param_errors = tuple(df[c].to_numpy(dtype=float, copy=True) for c in COLS_ERR) if has_errors else None
     rows, flag_line = star_abundance_rows(ID, nelem, abu, abu_mc, flag_line, param_errors, feh_model=None,
@@ -305,6 +314,9 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
     parser.add_argument('--sigma-fit-max', type=float, metavar='DEX', default=DEFAULT_SIGMA_MAX,
                         help=f'largest error of the abundance due to the noise of the profile (as SIGMA_FIT_MAX, '
                              f'default {DEFAULT_SIGMA_MAX}; 0 = not used; with --flags recalc)')
+    parser.add_argument('--q-max', type=float, metavar='Q', default=DEFAULT_Q_MAX,
+                        help=f'largest fit-quality ratio rms(observed - best fit) x SNR (as Q_MAX, default {DEFAULT_Q_MAX}; '
+                             f'0 = not used; with --flags recalc)')
     parser.add_argument('--version', action='version', version=f'salvador {__version__}')
     args = parser.parse_args(argv)
     if args.sclip is not None and args.sclip <= 0:
@@ -319,6 +331,8 @@ def _parse_args(argv: list[str] | None) -> argparse.Namespace:
         parser.error('--slope-min cannot be negative')
     if args.sigma_fit_max < 0:
         parser.error('--sigma-fit-max cannot be negative')
+    if args.q_max < 0:
+        parser.error('--q-max cannot be negative')
     return args
 
 

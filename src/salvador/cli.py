@@ -22,7 +22,7 @@ from pypdf import PdfWriter
 
 from . import __version__
 from .config import WORK_DIR, c, cfg, configure_warnings, path_tmp, patterns_to_delete, plt, select_backend
-from .elements import define_abu0, get_element_symbol, solar_table_path, strip_ion, symbol_map
+from .elements import abundance_variation, define_abu0, get_element_symbol, solar_table_path, strip_ion, symbol_map
 from .fit_files import (FIT_COLS, add_errors_to_file, append_flag_column, check_if_has_data, count_header_cols,
                         fit_file_header, read_fit_file)
 from .k2_interface import K2_FORMAT_MESSAGE, K2FormatError, autok, check_synth_out_linelists, cleanup_linelist_cut
@@ -32,9 +32,9 @@ from .parallel import cleanup_parallel_work, ensure_models, init_parallel_worker
 from .plotting import fe_diagnostic_plot
 from .rotation import check_rotat_settings
 from .spectra_io import cleaning_tmp_files, model_name_codes, read_spec, select_grid_synthetics
-from .summary import (FLAG_SIGMA, FLAG_SLOPE, SATURATION_SLOPE, describe_ew_selection, ew_selection_flag,
-                      extract_abu_isor, reduced_ew, saturation_check, sigma_available, slope_available,
-                      star_abundance_rows, use_saturated_species)
+from .summary import (FLAG_Q, FLAG_SIGMA, FLAG_SLOPE, SATURATION_SLOPE, describe_ew_selection, ew_selection_flag,
+                      extract_abu_isor, q_available, reduced_ew, saturation_check, sigma_available, slope_available,
+                      species_rejected_by_fit_quality, star_abundance_rows, use_saturated_species)
 
 ###
 ### ANALYSIS OF ONE LINE
@@ -46,6 +46,7 @@ STAR = {}       # star-level data, filled for each star in the main loop
 curr_path = Path.cwd()  # working directory of the run (set by run())
 start_time = time.time()    # start of the run (set by run()): only newer temporary files are deleted
 MAX_FAILURES = 3    # the run stops after this number of lines in a row stopped by an error
+Q_WARN = 5.0        # NEW (1.6.0): a warning for the lines used with a fit-quality ratio Q above this
 
 
 def analyse_line(task):
@@ -208,18 +209,26 @@ def _analyse_line(task):
         loggf = results['loggf']
         slope = results.get('slope', 99.999)
         sigma_fit = results.get('sigma_fit', 99.999)
-        rec.update(Abu=Abu, ew=ew, emc=emc, EP=EP, loggf=loggf, slope=slope, sigma_fit=sigma_fit, ewr=reduced_ew(ew, line))
+        q_fit = results.get('q_fit', 99.99)
+        rec.update(Abu=Abu, ew=ew, emc=emc, EP=EP, loggf=loggf, slope=slope, sigma_fit=sigma_fit, q_fit=q_fit,
+                   ewr=reduced_ew(ew, line))
 
         # NEW (1.4.0): selection by the strength of the line: EWR_MIN and EWR_MAX (EWR_MAX_DEFAULT
         # for the very strong lines when EWR_MAX is not given, flag -1), the sensitivity of the
         # profile to the abundance (NEW: SIGMA_FIT_MAX, flag -5) and, if given, the slope of the
-        # curve of growth (COG_SLOPE_MIN, flag -4)
+        # curve of growth (COG_SLOPE_MIN, flag -4). NEW (1.6.0): the quality of the fit (Q_MAX, flag
+        # -6), after the EWR
         if Abu != 99.99 and not tana.startswith(('ROTAT', 'MOLEC', 'ABU2', 'ISOR')):
             ewr_min, ewr_max, slope_min = cfg.ew_selection()
-            sigma_max = cfg.sigma_selection()
-            flag_ew = ew_selection_flag(ew, line, slope, ewr_min, ewr_max, slope_min, sigma_fit, sigma_max)
+            sigma_max, q_max = cfg.sigma_selection(), cfg.q_selection()
+            flag_ew = ew_selection_flag(ew, line, slope, ewr_min, ewr_max, slope_min, sigma_fit, sigma_max, q_fit, q_max)
             if flag_ew:
                 rec['flag'] = flag_ew
+            if flag_ew == FLAG_Q:
+                print(f'Line {line:.3f}: the best fit does not reproduce the profile (Q = {q_fit:.2f} > Q_MAX = {q_max:.2f}; '
+                      'blend, bad pixels, normalization or wavelength shift? see the plot): not used for the abundances (flag -6)')
+            elif q_available(q_fit) and q_fit > Q_WARN:
+                print(f'Warning: line {line:.3f}: the best fit does not reproduce the profile (Q = {q_fit:.2f}): see the plot')
             if flag_ew == FLAG_SIGMA:
                 print(f'Line {line:.3f}: error from the noise of the profile {sigma_fit:.3f} > SIGMA_FIT_MAX = {sigma_max:.2f} dex: '
                       'not used for the abundances (flag -5)')
@@ -252,8 +261,13 @@ def _analyse_line(task):
         rec['errors'] = (99.99, 99.99, 99.99)
 
     elif T_err is not None:
+        # the reruns start from the final abundance: delta is its variation with respect to the
+        # abundance of the model atmosphere. FIX: abu0 includes the initial variation of the linelist,
+        # which abundance_variation adds back (as for the best fit in fitting.abu_determination).
+        # Before (Abu - abu0), a line with an initial variation (e.g. +3 dex for a Li-rich star)
+        # restarted from the model abundance + (Abu - abu0), 3 dex below Abu, and its errors were 99.99.
         if tana != 'ISOR':
-            delta = Abu - abu0
+            delta = abundance_variation(Abu, abu0, delta)
         elif tana == 'ISOR':
             delta = Abu
 
@@ -342,14 +356,17 @@ def write_line_result(rec, abu_file, abu_file_isor, flags, kept):
         Abu, ew, EP, loggf, emc = rec['Abu'], rec['ew'], rec['EP'], rec['loggf'], rec['emc']
         if tana != 'ISOR':
             # NEW (1.4.0): EWR and SLOPE (slope of the curve of growth from K2) after EW
-            # NEW: SIGFIT (error of the abundance due to the noise of the profile) after SLOPE
+            # 1.5.0: SIGFIT (error of the abundance due to the noise of the profile) after SLOPE
+            # NEW (1.6.0): QFIT (fit-quality ratio) after SIGFIT
             ewr, slope, sigma = rec.get('ewr', 99.99), rec.get('slope', 99.999), rec.get('sigma_fit', 99.999)
+            q_fit = rec.get('q_fit', 99.99)
             ewr_txt = '99.99' if ewr == 99.99 else f"{ewr:.2f}"
             slope_txt = f"{slope:.3f}" if slope_available(slope) else '99.999'
             sigma_txt = f"{sigma:.3f}" if sigma_available(sigma) else '99.999'
+            q_txt = f"{q_fit:.2f}" if q_available(q_fit) else '99.99'
             with open(abu_file, 'a') as f:
                 f.write(f"{name_star:<30}  {line:>8.3f}  {nelem:>5.2f}  {Abu:>5.2f}  {ew:>6.2f}  {ewr_txt:>6}  {slope_txt:>6}  "
-                        f"{sigma_txt:>6}  {EP:>6.3f}  {loggf:>6.3f}  {emc:>5.2f}\n")
+                        f"{sigma_txt:>6}  {q_txt:>5}  {EP:>6.3f}  {loggf:>6.3f}  {emc:>5.2f}\n")
         elif tana == 'ISOR':
             with open(abu_file_isor, 'a') as f:
                 f.write(f"{name_star:<30}  {line:>8.3f}  {nelem:>5.2f}  {_isor_txt(Abu, 5)}  {_isor_txt(emc, 3)}\n")
@@ -482,7 +499,7 @@ def run() -> None:
 
     print('')
     # NEW (1.4.0): how the lines are selected by their strength
-    print('Selection of the lines: ' + describe_ew_selection(*cfg.ew_selection(), cfg.sigma_selection()))
+    print('Selection of the lines: ' + describe_ew_selection(*cfg.ew_selection(), cfg.sigma_selection(), cfg.q_selection()))
     print('')
 
     ###
@@ -637,7 +654,7 @@ def run() -> None:
 
         abu_file = name_star+'.fit'
         with open(abu_file,'w') as f:
-            f.write(fit_file_header(describe_ew_selection(*cfg.ew_selection(), cfg.sigma_selection())))
+            f.write(fit_file_header(describe_ew_selection(*cfg.ew_selection(), cfg.sigma_selection(), cfg.q_selection())))
 
         # star_rot.fit is created at the first ROTAT line; remove the one of a previous run
         if os.path.exists(name_star + '_rot.fit'):
@@ -780,6 +797,7 @@ def run() -> None:
         if check_if_has_data(abu_file, '#SPECTRUM'):
             ID, nelem, abu, abu_mc, other_nelems, df = read_fit_file(count_header_cols(abu_file), col_names_base, col_names_err, abu_file)  # FIX: column count from the file header
             flag_line = use_saturated_species(nelem, flag_line, label=name_star)      # NEW (1.4.0)
+            species_rejected_by_fit_quality(nelem, flag_line, label=name_star)        # NEW (1.6.0)
             print_saturation_check(name_star, nelem, abu, df['slope'].values, flag_line)  # NEW
             param_errors = (df['abu_pT'].values, df['abu_pg'].values, df['abu_pv'].values) if 'abu_pT' in df.columns else None
             # rows of [Fe/H] and [X/Fe] (same function as salvador-merge); without Fe I lines the
