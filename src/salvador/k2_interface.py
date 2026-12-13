@@ -269,6 +269,28 @@ def k2_linelist(w1, w2):
 
 
 LINELIST_RECORD = SYNTH_OUT / 'linelists.json'     # linelists used for the synthetics of synth_out/
+_K2_OWN_LISTS = ('#TIO', '#H2O', '#PREDICTED')     # sections that use the linelists of K2 itself
+
+
+def check_k2_linelist() -> None:
+    """NEW: stop the run if linelist.xkur (the list of the linelists of K2, in the working directory)
+    is missing or lists no linelist, and warn about the files it lists that do not exist or are
+    empty: K2 skips them. FIX: without linelist.xkur K2 computed synthetic spectra without lines,
+    so every line was 'Out of limit' (99.99), and these synthetics, kept in synth_out/, were used
+    again after linelist.xkur was added."""
+    name = Path(K2_LINELIST).name
+    if not os.path.isfile(K2_LINELIST):
+        sys.exit(f'Error: {name} not found in {BASE_DIR}. K2 needs it: it lists the files of the atomic and '
+                 'molecular lines of the synthetic spectra (see the manual).')
+    sections = _parse_k2_linelist(K2_LINELIST)
+    files = [file for _, names in sections for file in names]
+    if not files and not any(marker in _K2_OWN_LISTS for marker, _ in sections):
+        sys.exit(f'Error: {K2_LINELIST} lists no linelist: the synthetic spectra would have no lines (see the manual).')
+    missing = [file for file in files if not os.path.isfile(file) or os.path.getsize(file) == 0]
+    if missing:
+        shown = ', '.join(missing[:3]) + (f' and {len(missing) - 3} more' if len(missing) > 3 else '')
+        print(f'WARNING ({name}): {len(missing)} of the {len(files)} linelists do not exist or are empty ({shown}): '
+              'K2 skips them, so their lines are not in the synthetic spectra.')
 
 
 def linelist_fingerprint() -> dict | None:

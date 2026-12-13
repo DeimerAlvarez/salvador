@@ -4,7 +4,7 @@ import warnings
 import numpy as np
 import pytest
 
-from salvador.fitting import _estimate_snr, abu_mc_line, der_snr, gaussian, gaussian_cf, interp_in_abundance, mc_seed
+from salvador.fitting import MCInputs, _estimate_snr, abu_mc_line, der_snr, gaussian, gaussian_cf, interp_in_abundance, mc_seed
 from salvador.normalization import find_clipped_regions, load_cw_regions, norm2
 from salvador.summary import extract_abu, extract_abu_fe, extract_abu_isor, get_coeffs
 
@@ -60,7 +60,7 @@ def test_snr_outside_the_spectrum(settings, flat_spectrum):
 
 
 def test_mc_error_with_undefined_snr(capsys):
-    assert abu_mc_line(None, float('nan'), None) == 99.99
+    assert abu_mc_line(None, float('nan')) == 99.99
     assert 'MC error set to 99.99' in capsys.readouterr().out
 
 
@@ -69,12 +69,11 @@ def test_mc_error_is_reproducible_and_sensible():
     x = np.linspace(-1, 1, 60)
     abu = np.array([6.8, 7.0, 7.2])
     syn = np.array([1 - d * np.exp(-x**2 / 0.05) for d in (0.2, 0.3, 0.4)])
-    abu3 = np.round(np.arange(6.8, 7.2, 0.01), 2)
-    param_mc = (x, syn, x, syn[1], abu3)
-    err1 = abu_mc_line(param_mc, 50.0, abu, seed=1)
-    assert err1 == abu_mc_line(param_mc, 50.0, abu, seed=1)
+    param_mc = MCInputs(fitx=x, model=syn[1], abu=abu, spectra=syn, abu_fin=7.0)
+    err1 = abu_mc_line(param_mc, 50.0, seed=1)
+    assert err1 == abu_mc_line(param_mc, 50.0, seed=1)
     assert 0 < err1 < 0.1
-    assert abu_mc_line(param_mc, 200.0, abu, seed=1) < err1      # higher SNR, smaller error
+    assert abu_mc_line(param_mc, 200.0, seed=1) < err1      # higher SNR, smaller error
 
 
 # ------------------------------------------------------------------------- normalization

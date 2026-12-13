@@ -35,6 +35,18 @@ def interp_in_abundance(abu_new, abu, spectra):
 MISSING_SIGMA = 99.999      # profile error not available (as summary.MISSING_SIGMA)
 SIGMA_STEP = 0.2            # dex: synthetics at the best abundance +- SIGMA_STEP (as CALC_BEST)
 MISSING_Q = 99.99           # fit-quality ratio not available (as summary.MISSING_Q)
+# NEW (1.7.0): Monte Carlo error (abu_mc_line)
+N_MC = 200                  # simulated observations
+MC_POINTS = 400             # abundances on each side of the final one
+MC_HALF_MIN = 0.2           # dex: smallest half range of the abundances (5 sigma_fit if larger)
+MC_HALF_START = 0.5         # dex: half range without sigma_fit
+MC_HALF_MAX = 2.0           # dex: largest half range
+MC_EDGE_MAX = 0.01          # fraction of the results at the edges above which the range is doubled
+MC_EDGE_LIMIT = 0.16        # fraction at one edge from which the error is a lower limit (a percentile there)
+MC_BLOCK = 25               # simulated observations fitted together (memory)
+DEPTH_MIN = 1e-4            # smallest depth extrapolated exponentially (extend_in_abundance)
+NORM1_DELTA = 0.005         # continuum points of the synthetic for NORM = 1 (as norm1)
+NORM1_MIN_POINTS = 10       # fewer continuum points: norm1 does not normalize
 DER_SNR_NOISE = 1.482602 / np.sqrt(6.0)     # noise / median |2 f_i - f_(i-2) - f_(i+2)| (Gaussian noise)
 MIN_DER_PIXELS = 10         # second differences needed by der_snr
 
@@ -539,14 +551,6 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
 
         if ans == init_ans: print('SNR = %.0f' % SNR)
 
-    ### parameters for the Monte Carlo. TO BE REVIEWED FOR ABU2
-    mask_obs = (wl_syn2 > fit1) & (wl_syn2 < fit2)
-    mask_syn = (wl_syn2 > fit1 - 1.5) & (wl_syn2 < fit2 + 1.5)
-
-    syn_mc = np.array([syn_br2[f'syn_{k}_br2'][mask_syn] for k in range(len(abu))])
-
-    param_mc = (wl_syn2[mask_syn], syn_mc, wl_syn2[mask_obs], fake[mask_obs], abu3)
-
     ###
     syn1, syn2 = fl_syn_br[ind2], fl_syn_br[ind1]
 
@@ -673,6 +677,19 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     ### for ISOR, as sigma_fit.
     q_fit = fit_quality(fity, np.interp(fitx, wl_syn2, fake), SNR) if type_abu != 'ISOR' else MISSING_Q
 
+    ### NEW (1.7.0): inputs of the Monte Carlo (abu_mc_line): the observed pixels of the chi2
+    ### region(s) and the synthetics of the fit on them (before: the points of the synthetic spectrum
+    ### in the first region only)
+    abu_arr = np.asarray(abu, dtype=float)
+    param_mc = MCInputs(fitx=fitx, model=interp_in_abundance(np.array([abu_fin]), abu_arr, ss_fitx)[0], abu=abu_arr,
+                        spectra=ss_fitx, abu_fin=float(abu_fin), sigma_fit=sigma_fit,
+                        fine=np.asarray(abu3, dtype=float) if type_abu == 'ISOR' else None,
+                        # NEW (1.7.0): error of the continuum and noise of the fit (Q)
+                        sigma_cont=continuum_sigma(norm_dop2.spectral_axis.value, line, SNR, wv_left, wv_right,
+                                                   wl_syn2, fake, window),
+                        q_scale=max(1.0, q_fit) if np.isfinite(q_fit) and q_fit != MISSING_Q else 1.0)
+
+
     plot_data = {"wl_syn": wl_syn, "fl_syn1": syn1, "fl_syn2": syn2, "xfit": wl_syn2, "bestfit": fake,
     "xspec": norm_dop2.spectral_axis, "yspec": norm_dop2.flux,
     "fit1": fit1, "fit2": fit2, "line": line, "abund": abu3_plot, "chi": chis_plot,
@@ -694,61 +711,187 @@ def mc_seed(param1):
     return zlib.crc32(key.encode())
 
 
-def abu_mc_line(param_mc, snr, abu, seed=None):
-    """Monte Carlo error of the abundance of a line: the best-fit profile plus noise of the measured
-    SNR is fitted again many times; the error is the dispersion of the results (5% clipped on
-    each side). seed makes it reproducible (see mc_seed)."""
+@dataclass
+class MCInputs:
+    """NEW (1.7.0): inputs of the Monte Carlo error of a line (abu_mc_line), from abu_determination.
+
+    Attributes:
+        fitx: Observed pixels of the chi2 region(s) [A] (both regions of ABU2).
+        model: Best fit on them: the synthetics of the fit interpolated at abu_fin, as in the fit.
+        abu: Abundances (or isotopic ratios) of the synthetics of the fit, increasing.
+        spectra: The synthetics of the fit on fitx, shape (len(abu), len(fitx)).
+        abu_fin: Final abundance.
+        sigma_fit: Error due to the noise of the profile (profile_sigma; MISSING_SIGMA if not available).
+        fine: ISOR only: the isotopic ratios of the fit (the range is not extended).
+        sigma_cont: NEW (1.7.0): relative error of the continuum level at the line (continuum_sigma;
+            0 if not known, NORM = 0).
+        q_scale: NEW (1.7.0): factor of the noise, max(1, Q) (fit_quality; 1 if not available).
+    """
+    fitx: np.ndarray
+    model: np.ndarray
+    abu: np.ndarray
+    spectra: np.ndarray
+    abu_fin: float
+    sigma_fit: float = MISSING_SIGMA
+    fine: np.ndarray | None = None
+    sigma_cont: float = 0.0
+    q_scale: float = 1.0
+
+
+def continuum_sigma(wvl: np.ndarray, line: float, snr: float, wv_left: Sequence[float] = (),
+                    wv_right: Sequence[float] = (), wl_syn: np.ndarray | None = None,
+                    fl_syn: np.ndarray | None = None, window: float = 0.0) -> float:
+    """NEW (1.7.0): relative error of the continuum level at the line due to the noise of the pixels
+    used by the normalization (cfg.type_norm), for the Monte Carlo error (abu_mc_line).
+
+    NORM = 2 (norm2): the continuum at the line is a linear combination (linear or cubic
+    interpolation) of the mean fluxes m_k of the continuum windows, each with error 1/(SNR sqrt(N_k));
+    the weights are the interpolation of unit vectors, so the error is exact.
+    NORM = 1 (norm1): the median of the observed flux at the continuum points of the synthetic
+    (wl_syn, fl_syn within +-window/2), sqrt(pi/2)/(SNR sqrt(N)) with N the observed pixels next to
+    them. NORM = 0: the continuum is not known, 0.
+
+    Args:
+        wvl: Observed wavelengths [A].
+        line: Wavelength of the line [A].
+        snr: Signal-to-noise ratio per pixel near the line.
+        wv_left, wv_right: Edges of the continuum windows (NORM = 2).
+        wl_syn, fl_syn: Synthetic spectrum near the line (NORM = 1).
+        window: Width of the region of the line [A] (NORM = 1).
+
+    Returns:
+        The relative error of the continuum, 0 if it cannot be computed.
+    """
+    if not np.isfinite(snr) or snr <= 0:
+        return 0.0
+    wvl = np.asarray(wvl, dtype=float)
+    if cfg.type_norm == 2:
+        centres, counts = [], []
+        for left, right in zip(wv_left, wv_right):
+            inside = (wvl >= left) & (wvl <= right)
+            if np.any(inside):
+                centres.append(float(np.mean(wvl[inside])))
+                counts.append(int(inside.sum()))
+        centres, idx = np.unique(centres, return_index=True)
+        counts = np.asarray(counts, dtype=float)[idx]
+        if centres.size < 2:
+            return 0.0
+        kind = 'linear' if centres.size < 4 else 'cubic'
+        weights = interp1d(centres, np.eye(centres.size), kind=kind, axis=0, fill_value='extrapolate')(line)
+        return float(np.sqrt(np.sum(weights ** 2 / counts)) / snr)
+    if cfg.type_norm == 1 and wl_syn is not None and fl_syn is not None:
+        wl_syn, fl_syn = np.asarray(wl_syn, dtype=float), np.asarray(fl_syn, dtype=float)
+        near = np.abs(wl_syn - line) <= window / 2
+        if not np.any(near):
+            return 0.0
+        points = wl_syn[near][fl_syn[near] >= np.nanmax(fl_syn[near]) - NORM1_DELTA]
+        if points.size < NORM1_MIN_POINTS:
+            return 0.0
+        n_pix = np.unique(np.clip(np.searchsorted(wvl, points), 0, wvl.size - 1)).size
+        return float(np.sqrt(np.pi / 2) / (snr * np.sqrt(n_pix)))
+    return 0.0
+
+
+def extend_in_abundance(abu_new: np.ndarray, abu: np.ndarray, spectra: np.ndarray) -> np.ndarray:
+    """Synthetics at the abundances abu_new from the synthetics of the fit (abu, spectra).
+
+    Inside the range of abu: linear interpolation in abundance, as in the fit (interp_in_abundance).
+    Outside it: the depth 1 - F of each pixel extrapolated exponentially from the last two synthetics
+    (exact on the linear part of the curve of growth, where the depth is proportional to 10^A), or
+    linearly where the depth is below DEPTH_MIN; the depth is kept between 0 and 1.
+
+    Args:
+        abu_new: Abundances, shape (M,).
+        abu: Abundances of the synthetics, increasing, shape (N,), N >= 2.
+        spectra: Synthetics, shape (N, Npix).
+
+    Returns:
+        Synthetics at abu_new, shape (M, Npix).
+    """
+    abu_new = np.asarray(abu_new, dtype=float)
+    abu = np.asarray(abu, dtype=float)
+    spectra = np.asarray(spectra, dtype=float)
+    out = interp_in_abundance(abu_new, abu, spectra)
+    for sel, i0, i1, i_edge in ((abu_new < abu[0], 0, 1, 0), (abu_new > abu[-1], -2, -1, -1)):
+        if not np.any(sel):
+            continue
+        d0, d1 = 1 - spectra[i0], 1 - spectra[i1]
+        step = abu[i1] - abu[i0]
+        da = (abu_new[sel] - abu[i_edge])[:, None]
+        d_edge = 1 - spectra[i_edge]
+        ok = (d0 > DEPTH_MIN) & (d1 > DEPTH_MIN)
+        ratio = np.where(ok, d1 / np.where(ok, d0, 1.0), 1.0)
+        depth = np.where(ok, d_edge * ratio ** (da / step), d_edge + (d1 - d0) / step * da)
+        out[sel] = 1 - np.clip(depth, 0.0, 1.0)
+    return out
+
+
+def _mc_solutions(observed: np.ndarray, grid: np.ndarray) -> np.ndarray:
+    """Index of the best synthetic of grid for each simulated observation: chi2 weighted by the
+    synthetic, as in the fit. In blocks of draws, to limit the memory."""
+    weights = np.where(grid <= 0, 1.0, grid)
+    best = np.empty(len(observed), dtype=int)
+    for i in range(0, len(observed), MC_BLOCK):
+        block = observed[i:i + MC_BLOCK, None, :]
+        best[i:i + MC_BLOCK] = np.argmin(np.sum((block - grid[None]) ** 2 / weights[None], axis=2), axis=1)
+    return best
+
+
+def abu_mc_line(param_mc: MCInputs | None, snr: float, seed: int | None = None) -> float:
+    """Monte Carlo error of the abundance of a line: N_MC simulated observations, i.e. the best fit
+    on the observed pixels of the chi2 region(s) plus noise max(1, Q)/SNR on each pixel, divided by
+    1 + e (e: error of the continuum level), are fitted with the synthetics of the fit; the error
+    is half the 16-84% range of the results. seed makes it reproducible (see mc_seed).
+
+    NEW (1.7.0), the simulated observations are sampled as the observed spectrum. Before: (1) the
+    noise was added on the points of the synthetic spectrum, often finer than the observed pixels
+    (e.g. 5.7 points per pixel for PEPSI at 8800 A), as a spectrum with a SNR higher by the square
+    root of that factor, so the error was too small (by 2.4 for PEPSI, 2 for GIRAFFE); (2) only the
+    first region of ABU2; (3) the abundances only between the two synthetics next to the best one
+    (+-0.1-0.2 dex), so the error of the weak lines was capped at ~0.1 dex: now abu_fin +- 5
+    sigma_fit (at least MC_HALF_MIN), doubled up to MC_HALF_MAX while more than MC_EDGE_MAX of the
+    results are at its edges, with the synthetics extrapolated outside their range
+    (extend_in_abundance), and a warning if a percentile is still at an edge; (4) the standard
+    deviation of the 90% central results, 0.79 times the error for Gaussian errors; (5) only the
+    photon noise: now the noise is multiplied by max(1, Q) (param_mc.q_scale: residuals of the fit
+    larger than the noise) and each simulated spectrum is divided by 1 + e, e the error of the
+    continuum level from the normalization (param_mc.sigma_cont, continuum_sigma). For the
+    isotopic ratios the ratios of the fit are used, as before.
+
+    Returns:
+        The error [dex], or 99.99 if the SNR is not defined.
+    """
     print('---')
     print('calculating the MC \n')
     # FIX: an undefined SNR gave NaN noise, all chi2 NaN and an error of exactly 0
     if not np.isfinite(snr) or snr <= 0:
         print(f'Warning: SNR not defined near the line (SNR = {snr}): MC error set to 99.99')
         return 99.99
-    # Unpack parameters
-    wl_syn2, syn_br2, fitx, fity, abu3 = param_mc
-
-    # ss shape: (N_abu_coarse, N_wl_syn2)
-    ss = syn_br2
-
-    #
-    interpolator_wave = interp1d(wl_syn2, ss, kind='linear', axis=1, fill_value="extrapolate")
-    ss_interp_wave = interpolator_wave(fitx) # Shape: (N_abu_coarse, N_pixels_fitx)
-
-    # Pre-interpolation abundance
-    interpolator_abu = interp1d(abu, ss_interp_wave, kind='linear', axis=0, fill_value="extrapolate")
-    synthetic_grid = interpolator_abu(abu3)
-    # synthetic_grid Shape finale: (N_abu_fine, N_pixels_fitx)
-
-    # creation noise
-    n_mc = 200
-    n_pixels = len(fity)
-
-    # Reproducible noise (seed from mc_seed); seed=None gives a random one as before
-    noise_matrix = np.random.default_rng(seed).normal(0, 1/snr, (n_mc, n_pixels))
-
-    # Matrix of the simulated observed fluxes
-    flux_mc_matrix = fity + noise_matrix
-
-    # Chi-square
-    observed_broad = flux_mc_matrix[:, np.newaxis, :]
-    synthetic_broad = synthetic_grid[np.newaxis, :, :]
-
-    # Weighted squared residuals (weight = model, as in the abundance fit)
-    # Note: to avoid divisions by zero or instabilities, the weight is 1 where the model is <= 0
-    # FIX: np.where makes a new array. Before, 'weights' was the same array as the model,
-    # so setting weights <= 0 to 1 also changed the model in the numerator.
-    weights = np.where(synthetic_broad <= 0, 1.0, synthetic_broad) # Safety check
-
-    chi_squares = np.sum(((observed_broad - synthetic_broad)**2) / weights, axis=2)
-    # chi_squares Shape: (N_mc, N_abu_fine)
-
-    # Find the minimum at each iteration
-    min_indices = np.argmin(chi_squares, axis=1)
-    abu_snr = abu3[min_indices]
-
-    # final error
-    abu_snr = np.sort(abu_snr)[10:-10] # Remove the outliers (clipping)
-    abu_err_mc = np.std(abu_snr)
-    return abu_err_mc
+    p = param_mc
+    # NEW (1.7.0): the noise of the pixels multiplied by max(1, Q), and each simulated spectrum
+    # divided by 1 + e, e the error of the continuum level (drawn after the noise: with Q <= 1 and
+    # no continuum error the simulations are those of 1.7.0)
+    rng = np.random.default_rng(seed)
+    noise = rng.normal(0, p.q_scale / snr, (N_MC, p.fitx.size))
+    cont = rng.normal(0, p.sigma_cont, N_MC) if p.sigma_cont > 0 else np.zeros(N_MC)
+    observed = (p.model + noise) / (1 + cont)[:, None]
+    if p.fine is not None:                  # ISOR
+        results = p.fine[_mc_solutions(observed, interp_in_abundance(p.fine, p.abu, p.spectra))]
+    else:
+        sig_ok = np.isfinite(p.sigma_fit) and p.sigma_fit != MISSING_SIGMA
+        half = float(np.clip(5 * p.sigma_fit * p.q_scale, MC_HALF_MIN, MC_HALF_MAX)) if sig_ok else MC_HALF_START
+        while True:
+            fine = p.abu_fin + np.linspace(-half, half, 2 * MC_POINTS + 1)
+            best = _mc_solutions(observed, extend_in_abundance(fine, p.abu, p.spectra))
+            low, high = np.mean(best == 0), np.mean(best == fine.size - 1)
+            if low + high <= MC_EDGE_MAX or half >= MC_HALF_MAX:
+                break
+            half = min(2 * half, MC_HALF_MAX)
+        if max(low, high) >= MC_EDGE_LIMIT:         # e.g. a line not detected in many simulations
+            print(f'Warning: {100 * max(low, high):.0f}% of the Monte Carlo results at {half:.1f} dex from the '
+                  'abundance: the MC error is a lower limit')
+        results = fine[best]
+    p16, p84 = np.percentile(results, [16, 84])
+    return float((p84 - p16) / 2)
 
 

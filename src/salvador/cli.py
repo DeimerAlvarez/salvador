@@ -25,7 +25,7 @@ from .config import WORK_DIR, c, cfg, configure_warnings, path_tmp, patterns_to_
 from .elements import abundance_variation, define_abu0, get_element_symbol, solar_table_path, strip_ion, symbol_map
 from .fit_files import (FIT_COLS, add_errors_to_file, append_flag_column, check_if_has_data, count_header_cols,
                         fit_file_header, read_fit_file)
-from .k2_interface import K2_FORMAT_MESSAGE, K2FormatError, autok, check_synth_out_linelists, cleanup_linelist_cut
+from .k2_interface import K2_FORMAT_MESSAGE, K2FormatError, autok, check_k2_linelist, check_synth_out_linelists, cleanup_linelist_cut
 from .line_analysis import ABU_KEYS, measure_line
 from .normalization import find_clipped_regions, load_cw_regions
 from .parallel import cleanup_parallel_work, ensure_models, init_parallel_worker, parallel_available
@@ -478,12 +478,16 @@ def run() -> None:
     global curr_path, start_time
     start_time = time.time()
 
+    # CHECK: the file of the spectra (OBS) must exist (before: a Python traceback)
+    if not os.path.isfile(cfg.input_stars):
+        sys.exit(f'Error: OBS = {cfg.input_stars}: file not found in {Path.cwd()}')
     # CHECK: K2 is needed unless a grid of synthetics is used (before: 'k2.py: command not found'
     # and a confusing error at the first line)
     if cfg.grid == 'n' and shutil.which('k2.py') is None:
         sys.exit('Error: k2.py not found in PATH. salvador computes the synthetic spectra with K2: '
                  'install it and make sure k2.py is executable and in your PATH.')
     if cfg.grid == 'n':
+        check_k2_linelist()
         check_synth_out_linelists()
 
     ### main block of analysis

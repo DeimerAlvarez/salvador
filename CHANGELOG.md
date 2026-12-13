@@ -1,5 +1,75 @@
 # Changelog
 
+## 1.7.0
+
+### Fixed
+
+* Monte Carlo error of a line (eMC, used as internal error of the species with fewer than 10
+  lines). The simulated observations (best fit + noise 1/SNR) are now sampled as the observed
+  spectrum, and the whole distribution of the results is used. Before: (1) the noise was added on
+  the points of the synthetic spectrum, often finer than the observed pixels (5.7 points per pixel
+  for PEPSI at 8800 A, 3.9 for GIRAFFE HR18), i.e. a simulated spectrum with a SNR higher by the
+  square root of that factor; (2) only the first region of `ABU2`; (3) the abundances only
+  between the two synthetics next to the best one (+-0.1-0.2 dex), so the error of the weak lines
+  was capped at ~0.1 dex; (4) the error was the standard deviation of the 90% central results,
+  0.79 times the error for Gaussian errors. Now: the observed pixels of all the chi2 regions; the
+  abundances within abu_fin +- 5 sigma_fit (at least 0.2 dex), doubled up to +-2 dex while more
+  than 1% of the results are at the edges, with the synthetics extrapolated outside their range
+  (the depth exponentially: exact on the linear part of the curve of growth); the error is half
+  the 16-84% range of the results, with a warning when one of them is at an edge (lower limit,
+  e.g. a line not detected). With the photon noise alone eMC agrees with sigma_fit (median ratio
+  1.00, 16-84% 0.91-1.10, in the 445 lines of the M3 giant 769 and the 429 of the NGC 6749
+  giants), and is larger for the very weak lines, whose error is asymmetric. It was 0.86 sigma_fit
+  for the M3 giant (UVES, 1.1 synthetic points per pixel), 0.45 for M54 (GIRAFFE) and 0.34 for
+  NGC 6749 (PEPSI), and at most 0.12 dex: e.g. for Si I 7742.7 in the NGC 6749 giants it goes
+  from 0.05-0.12 to 0.23-0.51 dex. The Monte Carlo of the isotopic ratios uses the observed pixels
+  and the ratios of the fit.
+* Monte Carlo error: two errors besides the photon noise. (1) The noise of each pixel is
+  multiplied by max(1, Q) (QFIT, 1.6.0): residuals of the fit larger than the noise (model
+  mismatch, noise correlated between pixels) are simulated as noise. (2) The error of the
+  continuum level: each simulated spectrum is divided by 1 + e, e drawn with the error of the
+  continuum at the line due to the noise of the pixels used by the normalization (new function
+  `continuum_sigma`): `NORM = 2`, exact, from the pixels of each continuum window and the
+  interpolation between the windows; `NORM = 1`, the median of the continuum points; `NORM = 0`,
+  not known (0). Test on the 81 lines measured in both UVES spectra of the omega Cen giant 43241:
+  the differences between the two spectra divided by the predicted error have a standard
+  deviation of 2.00 with the photon noise alone and 1.07 with both errors. eMC / sigma_fit,
+  median (16-84%): 2.67 (1.43-6.17) for the M3 giant 769 (median Q 2.7, continuum error 0.001),
+  1.37 (1.14-2.02) for the NGC 6749 giants (median Q 1.1, continuum error 0.005). sigma_fit
+  (selection `SIGMA_FIT_MAX`) is not changed. The time of the analysis does not change (12-25 ms
+  for each Monte Carlo). In the test cases eMC goes from 0.01-0.02 to 0.03-0.05 (M54 HR18 and the
+  `ABU2` case) and from 0.01 to 0.14 (C of the CH band at 4323 A, GIRAFFE LR2).
+* `SOLAR_REF` changed the absolute abundances, not the ratios. The chosen column of
+  `solar_abu.txt` was used also for the abundance of the element in the model atmosphere, so with
+  `SOLAR_REF` = 3-5 A(X) moved by A_ref(X) - A_CL(X) for the same fit (with 5, Asplund et al.
+  2009: K -0.08, Fe -0.02, Ti +0.02 dex) and [Fe/H], [X/Fe] did not change. Now A(X) (`ABU` of the
+  `.fit` files, `A_ABS` of `abundance_final.txt`) are always on the solar scale of the model
+  atmospheres and of the synthetics of K2 (Caffau & Lodders, its only chemical mixture), and
+  `SOLAR_REF` is the reference of the ratios, as in `salvador-merge`. Without Fe I lines, [Fe/H] is
+  the Fe of the model, A(Fe) = 7.52 + [M/H], on the `SOLAR_REF` scale ([M/H] + 0.02 with 5).
+  Nothing changes with the default `SOLAR_REF = 2`.
+* `ISOR`: a line starting at the ratio 7 stopped with an error (IndexError) when the observed line
+  was between the synthetics of 7 and 5: the first grid had the ratio 7 twice (now 7, 6, 5). The
+  reruns for the errors on the parameters start at the ratio found, so they could fail in the same
+  way (errors 99.99). In automatic mode, and with the command `f`, a synthetic below the ratio 1
+  was computed with the ratio 1 again (two synthetics with the same ratio: division by zero in
+  the interpolation): now no synthetic is added and the ratio 1 is the result, as when the first
+  fit gives 1.
+* With K2 (no `PATH_SYN`), a run without `linelist.xkur` computed synthetic spectra without lines
+  (K2 skips the missing linelists without errors): every line was 'Out of limit', and these
+  synthetics, kept in `synth_out/`, were used again after `linelist.xkur` was added. The run now
+  stops at the start if `linelist.xkur` is missing or lists no linelist, and a warning names the
+  files it lists that do not exist or are empty.
+* `input.salvador`: `SOLAR_REF` (2-5), `PLOT_TYPE` (0-2), `VERBOSE` (0, 1) and `NPROC` (1 or more)
+  are checked. Before, `SOLAR_REF` 1 or 6 and `PLOT_TYPE` 3 stopped every line with an error,
+  `VERBOSE = 2` was taken as 0 and `NPROC = 0` as 1. A missing `OBS` file stops the run with a
+  message (before: a Python traceback).
+* `tutorial/expected/`: the results of this version for the tutorial as it is distributed
+  (`lista.stars` with 12 columns, no errors on the parameters). They were those of 1.4.0 with the
+  errors on the parameters, so since 1.5.0 the comparison of the README (`salvador-regression`)
+  gave differences instead of ALL RESULTS IDENTICAL.
+* `docs/FUNCTION_MAP.txt`: the functions added since 1.4.0 (16) and the updated descriptions.
+
 ## 1.6.0
 
 ### Added

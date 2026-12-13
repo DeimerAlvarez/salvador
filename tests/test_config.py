@@ -30,6 +30,11 @@ def test_optional_keywords_and_conversions(tmp_path):
     assert config.inter == 'y' and config.calc_best == 'n' and config.nproc == 4
 
 
+def test_limits_of_the_checked_keywords(tmp_path):
+    config = load_config(write(tmp_path, MANDATORY + 'SOLAR_REF = 5\nPLOT_TYPE = 2\nVERBOSE = 1\nNPROC = 1\n'))
+    assert (config.solar_ref, config.plot_type, config.verbose, config.nproc) == (5, 2, 1, 1)
+
+
 def test_comments_and_blank_lines(tmp_path):
     config = load_config(write(tmp_path, '# a comment\n\n' + MANDATORY))
     assert config.window == 5
@@ -47,6 +52,11 @@ def test_missing_mandatory_keyword(tmp_path, missing):
     ('NORM = 3', 'under development'),
     ('INTER = maybe', 'INTER must be y or n'),
     ('WINDOW = five', 'not a valid value'),
+    ('SOLAR_REF = 1', 'SOLAR_REF must be one of 2'),        # 1.7.0: before, every line stopped with an error
+    ('SOLAR_REF = 6', 'SOLAR_REF must be one of 2'),
+    ('PLOT_TYPE = 3', 'PLOT_TYPE must be 0, 1 or 2'),
+    ('VERBOSE = 2', 'VERBOSE must be 0 or 1'),
+    ('NPROC = 0', 'NPROC must be 1 or more'),
 ])
 def test_invalid_values(tmp_path, row, message):
     key = row.split()[0]

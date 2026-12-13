@@ -53,6 +53,34 @@ def _calculate_line_area(wave, flux, fit1, fit2):
     return trapezoid(absorption_depth, w_masked.value)
 
 
+def _isor_middle_ratio(delta: float, delta2: float, direction: int) -> float:
+    """Third isotopic ratio of the first grid of an ISOR line when the observed line is between the
+    synthetics of the ratios delta and delta2 (= delta - 20 direction, not below 5): delta - 10
+    direction, not below 7 (7 if delta2 = 5).
+
+    FIX: always different from delta. With the starting ratio 7 the grid was 7, 7, 5 and the fit
+    stopped with an error (two synthetics with the same ratio): now it is 7, 6, 5.
+
+    Args:
+        delta: Starting isotopic ratio (linelist).
+        delta2: Second isotopic ratio.
+        direction: 1 if the observed line is stronger than the synthetic of delta, -1 otherwise.
+    """
+    delta3 = max(delta - 10 * direction, 7)
+    if delta2 == 5:
+        delta3 = 7
+    if delta3 == delta:
+        delta3 = (delta + delta2) / 2
+    return delta3
+
+
+def _isor_at_lower_bound(direction: str, abu, tana: str) -> bool:
+    """True if a synthetic below the first one of the grid is needed ('down') and the first one has
+    the isotopic ratio 1, the lowest (ISOR). FIX: _update_grid_step computed it with the ratio 1
+    again, and the two synthetics with the same ratio stopped the fit with an error."""
+    return tana == 'ISOR' and direction == 'down' and abu[0] <= 1
+
+
 def _update_grid_step(direction, abu, delta_arr, fl_syn_br, param1, window, resol, tana, fl_syn_nb=None):
     """Move the 3 synthetics of the fit by one step (0.2 dex; 10 for ISOR, not below 1) towards
     higher ('up') or lower ('down') abundances: one new synthetic is computed and the one at the
@@ -317,10 +345,7 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
                 delta3 = delta + 0.2 * direction
                 wl_syn3, fl_syn3 = autok(param1, delta3, window)
             elif tana == 'ISOR':
-                delta3 = delta - 10 * direction
-                delta3 = max(delta3, 7)
-                if delta2 == 5:
-                    delta3 = 7
+                delta3 = _isor_middle_ratio(delta, delta2, direction)
                 wl_syn3, fl_syn3 = autok(param1, delta3, window)
 
             # Prepare the final arrays.
@@ -433,7 +458,7 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             ew_k2, EP, loggf, slope = (eqw_k2(param1, abu_fin-abu0+delta, window) if save_plot else (99.99, 99.999, 99.999, 99.999))
         else:
             ew_k2, EP, loggf, slope = 99.99, 99.999, 99.999, 99.999
-        abu_err_mc = abu_mc_line(param_mc, snr, abu, seed=mc_seed(param1)) if save_plot and ct_elem < 10 else 99.99
+        abu_err_mc = abu_mc_line(param_mc, snr, seed=mc_seed(param1)) if save_plot and ct_elem < 10 else 99.99
         return ew_k2, EP, loggf, slope, abu_err_mc
 
     def abundance_result(answer, ew_k2, EP, loggf, slope, abu_err_mc):
@@ -601,6 +626,8 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
                 if direction is None:
                     # the minimum is already inside the grid: no new synthetic (before, one was computed and not used)
                     print('The chi2 minimum is already inside the grid: no new synthetic spectrum needed.\n')
+                elif _isor_at_lower_bound(direction, abu, tana):
+                    print('The isotopic ratio cannot be lower than 1: no new synthetic spectrum.\n')
                 else:
                     abu, delta_arr, fl_syn_br, wl_syn, fl_syn_nb = _update_grid_step(direction, abu, delta_arr, fl_syn_br, param1, window, resol, tana, fl_syn_nb=fl_syn_nb)
                 refit(answer)
@@ -683,6 +710,10 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
 
             # If the minimum is in the middle, we have converged.
             if direction_to_shift is None:
+                break
+            # ISOR: the ratio 1 reached, as the check above
+            if _isor_at_lower_bound(direction_to_shift, abu, tana):
+                skip_loop = True
                 break
 
             abu, delta_arr, fl_syn_br, wl_syn = _update_grid_step(direction_to_shift, abu, delta_arr, fl_syn_br, param1, window, resol, tana)

@@ -8,7 +8,7 @@ from astropy.stats import mad_std
 from astropy.stats import sigma_clip
 
 from .config import cfg
-from .elements import abu_absolute, abundance_link, get_element_symbol, strip_ion, symbol_map
+from .elements import abu_absolute, abundance_link, get_element_symbol, model_abundances, strip_ion, symbol_map
 
 MISSING = 99.99     # value not available (in the .fit files and in the results)
 MISSING_SLOPE = 99.999      # COG slope not available (grid, molecules, K2 could not compute it)
@@ -346,8 +346,8 @@ def star_abundance_rows(ID, nelem, abu, abu_mc, flag_line, param_errors=None, fe
         nelem, abu, abu_mc: Species code, abundance and MC error of each line.
         flag_line: Flag of each line (0 = usable): updated (1 = used) and returned.
         param_errors: (d_Teff, d_logg, d_vt) of each line, or None.
-        feh_model: [Fe/H] used without Fe I lines: the [M/H] of the model (salvador), or None
-            (salvador-merge: [X/Fe] not available).
+        feh_model: [M/H] of the model atmosphere, used without Fe I lines (salvador): [Fe/H] is its
+            Fe on the SOLAR_REF scale. None in salvador-merge ([X/Fe] not available).
         external_feh: (value, error) of an external [Fe/H] (salvador-merge), or None.
         select_flag, clip: lines to use and sigma-clipping (see _clip_and_average).
 
@@ -375,14 +375,17 @@ def star_abundance_rows(ID, nelem, abu, abu_mc, flag_line, param_errors=None, fe
             fe_errors = None
     if fe_row is not None:
         pass
-    elif feh_model is not None:     # salvador without (usable) Fe I lines: the [M/H] of the model
-        feh = feh_model
+    elif feh_model is not None:     # salvador without (usable) Fe I lines: the Fe of the model atmosphere
+        # FIX: A(Fe) of the model is [M/H] + the solar Fe of the models (Caffau & Lodders), and [Fe/H]
+        # is relative to SOLAR_REF (before: [Fe/H] = [M/H] and A(Fe) = [M/H] + the SOLAR_REF value)
+        a_fe = abu_absolute('Fe', feh_model, feh_model)
+        feh = feh_model + (model_abundances['Fe'] - abundance_link['Fe'])
         if errors:
             s1, fe_errors = 0.0, (0.0, 0.0, 0.0)
-            fe_row = (0, feh, 0.0, 0.0, 0.0, abu_absolute('Fe', feh, feh), 99.99, 99.99, 99.99)
+            fe_row = (0, feh, 0.0, 0.0, 0.0, a_fe, 99.99, 99.99, 99.99)
         else:
             s1 = 99.99
-            fe_row = (0, feh, 99.99, 99.99, 99.99, abu_absolute('Fe', feh, feh), 99.99, 99.99, 99.99)
+            fe_row = (0, feh, 99.99, 99.99, 99.99, a_fe, 99.99, 99.99, 99.99)
     else:                           # salvador-merge without (usable) Fe I lines: [Fe/H] not known
         feh, s1 = None, 99.99
         fe_errors = (0.0, 0.0, 0.0) if errors else None
@@ -392,7 +395,8 @@ def star_abundance_rows(ID, nelem, abu, abu_mc, flag_line, param_errors=None, fe
         feh, s1 = external_feh
         if errors and fe_errors is None:
             fe_errors = (0.0, 0.0, 0.0)
-        fe_row = (0, feh, s1, s1, 99.99, abu_absolute('Fe', feh, feh), s1, s1, 99.99)
+        # A(Fe) from the external [Fe/H], which is relative to the chosen solar reference
+        fe_row = (0, feh, s1, s1, 99.99, np.round(feh + abundance_link['Fe'], 2), s1, s1, 99.99)
     rows.append(_row(ID, 26.00, *fe_row))
 
     for nel in np.unique(nelem):

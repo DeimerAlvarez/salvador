@@ -168,6 +168,7 @@ class Config:
 
 
 VMAC_NAMES = ('VF05', 'D14', 'B16', 'C08')     # relations of rotation.VMAC_RELATIONS
+SOLAR_REF_COLUMNS = {2: 'CL', 3: 'GS98', 4: 'Magg22', 5: 'Asplund09'}     # SOLAR_REF: columns of solar_abu.txt
 
 
 def _nonnegative(value: str) -> float:
@@ -249,6 +250,17 @@ def load_config(path='input.salvador'):
         sys.exit(f"Error: Q_MAX cannot be negative in {path} (found {cfg.q_max})")
     if cfg.ewr_max is not None and cfg.ewr_max <= cfg.ewr_min:
         sys.exit(f"Error: EWR_MAX ({cfg.ewr_max}) must be larger than EWR_MIN ({cfg.ewr_min}) in {path}")
+    # CHECK: before, these values were accepted and every line stopped with an error (SOLAR_REF,
+    # PLOT_TYPE), or they were used silently as another value (VERBOSE, NPROC)
+    if cfg.solar_ref not in SOLAR_REF_COLUMNS:
+        choices = ', '.join(f'{k} ({v})' for k, v in SOLAR_REF_COLUMNS.items())
+        sys.exit(f"Error: SOLAR_REF must be one of {choices} in {path} (found {cfg.solar_ref})")
+    if cfg.plot_type not in (0, 1, 2):
+        sys.exit(f"Error: PLOT_TYPE must be 0, 1 or 2 in {path} (found {cfg.plot_type})")
+    if cfg.verbose not in (0, 1):
+        sys.exit(f"Error: VERBOSE must be 0 or 1 in {path} (found {cfg.verbose})")
+    if cfg.nproc < 1:
+        sys.exit(f"Error: NPROC must be 1 or more in {path} (found {cfg.nproc})")
     return cfg
 
 

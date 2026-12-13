@@ -7,6 +7,10 @@ import numpy as np
 from .config import cfg
 
 SOLAR_FILE = 'solar_abu.txt'
+# Column of solar_abu.txt with the solar abundances of the model atmospheres and of the synthetic
+# spectra: Caffau & Lodders, the only chemical mixture of K2 (cl_ap04 ... cl_am04, '_cl_' in the
+# names of the synthetics). SOLAR_REF is used only for the abundance ratios ([Fe/H], [X/Fe]).
+MODEL_SOLAR_COLUMN = 2
 
 
 def solar_table_path() -> Path:
@@ -76,11 +80,13 @@ def strip_ion(elem):
 
 
 def define_abu0(nelem, alpha, met, delta, elem):
-    """Abundance of the element in the model atmosphere: solar value + [M/H], + the alpha-enhancement
-    of the chemical mixture (alpha = 1: +0.4, 2: +0.2, ...) for the alpha elements, + delta (the
-    var column of the linelist)."""
+    """Abundance of the element in the model atmosphere: solar value of the models + [M/H], + the
+    alpha-enhancement of the chemical mixture (alpha = 1: +0.4, 2: +0.2, ...) for the alpha elements,
+    + delta (the var column of the linelist). FIX: the solar value of the models (Caffau & Lodders,
+    MODEL_SOLAR_COLUMN); before, the SOLAR_REF one, so SOLAR_REF changed A(X) (e.g. -0.08 dex for
+    K with SOLAR_REF = 5) while the synthetic spectra and the fits were the same."""
     elem_tmp = strip_ion(elem)
-    abu_sol = abundance_link.get(elem_tmp)
+    abu_sol = model_abundances.get(elem_tmp)
 
     target_elements = {8, 10, 12, 14, 16, 18, 20, 22}
     abu0 = abu_sol + met
@@ -117,10 +123,11 @@ def abundance_variation(abu: float, abu0: float, delta: float) -> float:
 
 
 def abu_absolute(elem, abu_fin, met):
-    """Absolute abundance from a value relative to the Sun: + solar value + [M/H] (Fe: + solar
-    value only). Rounded to 0.01 dex. Used for the abundances in the names of grid synthetics."""
+    """Absolute abundance from a value relative to the Sun: + solar value of the models + [M/H]
+    (Fe: + solar value only). Rounded to 0.01 dex. Used for the abundances in the names of grid
+    synthetics (computed by K2: Caffau & Lodders, as define_abu0; FIX: before, SOLAR_REF)."""
     elem_tmp = strip_ion(elem)
-    abu_sol = abundance_link.get(elem_tmp)
+    abu_sol = model_abundances.get(elem_tmp)
     if elem_tmp != 'Fe':
         abu_abs = abu_fin + abu_sol + met
     else:
@@ -129,8 +136,9 @@ def abu_absolute(elem, abu_fin, met):
     return np.round(abu_abs, 2)
 
 class _SolarAbundances(Mapping):
-    """{element symbol: solar abundance} from the SOLAR_REF column of solar_abu.txt. Built at the
-    first use, because the column is a setting of the run (cfg)."""
+    """{element symbol: solar abundance} from the SOLAR_REF column of solar_abu.txt: the reference
+    of the abundance ratios ([Fe/H], [X/Fe]; the absolute abundances use model_abundances). Built at
+    the first use, because the column is a setting of the run (cfg)."""
 
     def __init__(self) -> None:
         self._data: dict[str, float] | None = None
@@ -156,6 +164,7 @@ if not solar_data:
     raise FileNotFoundError(f'Mandatory file {SOLAR_FILE} is missing or empty ({solar_table_path()})')
 
 abundance_link = _SolarAbundances()
+model_abundances = abu_dict(solar_data, column=MODEL_SOLAR_COLUMN)     # solar values of the models
 
 # dictionary: atomic number -> element symbol
 symbol_map = {}
