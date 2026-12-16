@@ -1,5 +1,53 @@
 # Changelog
 
+## 1.7.1
+
+### Fixed
+
+* Abundances too low because of the sampling of the synthetic spectra. The broadened synthetic
+  spectra were interpolated at the centres of the observed pixels, while a detector integrates the
+  flux over each pixel: when the pixel is not much smaller than the resolution element the observed
+  lines are shallower than the synthetic line with the same abundance. The synthetic spectra are now
+  averaged over each pixel (new function `to_pixels`: the exact mean of their linear interpolation
+  between the edges of the pixel, halfway to the adjacent pixels; `pixel_edges`), in the chi2, in
+  `sigma_fit`, `Q`, the Monte Carlo error, the best-fit file (`bestfit_*.txt`) and the chi2 plot.
+  `docs/FUNCTION_MAP.txt` lists the two new functions.
+  On noiseless simulated spectra of a metal-poor giant (Teff 4500 K, logg 0.7, [M/H] = -1.5; 46 Fe
+  lines, 5000-6000 A), at R = 140000 with 4 pixels per resolution element (ESPRESSO) the mean
+  difference from the true abundance goes from -0.010/-0.014 to -0.001/-0.002 dex (Fe I) and from
+  -0.015 to -0.005 (Fe II, 8 lines); with 8.7 pixels per resolution element (R = 45000) the effect
+  was already below 0.001 dex.
+* Abundances too low between the synthetic spectra of the fit. The fine grid (steps of 0.01 dex)
+  interpolated the flux linearly between synthetic spectra 0.2 dex apart; on the linear part of the
+  curve of growth the depth grows as 10^A, so between two synthetic spectra the interpolated lines
+  were slightly too deep and the abundances up to 0.005 dex too low (0 when the abundance is that of
+  a synthetic spectrum). Now ln(depth) of each pixel is interpolated quadratically through the three
+  synthetic spectra of the fit (`interp_in_abundance` with `kind = 'cog'`, constant `ABU_INTERP`),
+  exact on the linear part of the curve of growth; pixels with a depth below 1e-4 (continuum) stay
+  linear in the flux. The Monte Carlo uses the same interpolation inside the range of the synthetic
+  spectra (outside, ln(depth) was already extrapolated linearly, so the two now join). The
+  isotopic ratios (`ISOR`) and `ROTAT` keep the linear interpolation, and `ROTAT` the sampling at the
+  pixel centres. Same simulated spectra, R = 45000: from -0.004/-0.006 to 0.000 dex at the
+  abundances between the synthetic spectra.
+
+Both together, on the same simulated spectra: the bias of the mean Fe I abundance is at most
+0.002 dex at R = 45000 and 140000 (1.7.0: -0.005 and -0.012). The time of the analysis does not
+change. Tutorial (`tutorial/expected/` updated): [Fe/H] unchanged (-1.58; three Fe I lines change by
+0.01 dex), A(Al) +0.01 dex; A(Ti) +0.01 dex, so Ti I 7767.4 A goes from EWR -6.01 to -6.00 and is now
+used (3 Ti lines instead of 2, [Ti/Fe] from 0.39 to 0.43); `Q` changes by up to 0.04. Test cases:
+A(Ti) +0.01 dex in the tutorial subset, A(Fe) and A(Mg) -0.01 dex in the `ABU2` case.
+
+### Tests
+
+* New `tests/test_sampling_and_interpolation.py`: pixel edges (also across the gap between the
+  two regions of `ABU2`), pixel means against the exact mean of a Gaussian line, pixels in any order,
+  interpolation exact on the linear curve of growth.
+* Expected files of the tutorial subset and of the cases `ABU2` and `MOLEC` updated. The synthetic
+  spectra of the new abundances were computed with K2 and added to the caches (`synth_out.tar.gz`)
+  of the tutorial subset (Ti 7489.6 A: the best fit and +-0.2 dex) and of `ABU2` (Mg 8806.8 A: the
+  model and the models with Teff + 100 K and vt + 0.1 km/s, as for 1.7.0); the case `ABU2` no longer
+  uses synthetic spectra interpolated by the stand-in for K2 (`FAKE_K2_INTERPOLATE`).
+
 ## 1.7.0
 
 ### Fixed

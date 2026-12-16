@@ -61,7 +61,7 @@ get_type_input             salvador/line_analysis.py      Ask for a value until 
 grid_name_fields           salvador/spectra_io.py         Fields of the name of a grid synthetic.
 grid_name_matches          salvador/spectra_io.py         True if a grid synthetic has exactly these Teff, logg, vt and element (and [M/H] and
 init_parallel_worker       salvador/parallel.py           Runs once in each worker: own scratch directory and own log file.
-interp_in_abundance        salvador/fitting.py            Linear interpolation in abundance of a set of spectra, for all pixels at once.
+interp_in_abundance        salvador/fitting.py            Interpolation in abundance of a set of spectra, for all pixels at once.
 is_line_in_grid            salvador/spectra_io.py         True if the wavelength range in the name of a grid synthetic (..._w1_w2.nb) contains the line.
 isolate_pure_line          salvador/fitting.py            Part of a synthetic profile that belongs to the main line only: from the minimum, outwards
 k2_linelist                salvador/k2_interface.py       Linelist file to pass to K2 for the window [w1, w2] (A). The last 3 windows are kept.
@@ -83,6 +83,7 @@ norm2                      salvador/normalization.py      Normalization with con
 norm3                      salvador/normalization.py      Normalization with a polynomial fit of observed/synthetic (NORM = 3). STILL UNDER DEVELOPMENT:
 NullPlotter                salvador/plotting.py           SPEED: stand-in for PlotManager in automatic runs whose plot is never saved
 parallel_available         salvador/parallel.py           Number of worker processes to use (1 = sequential).
+pixel_edges                salvador/fitting.py            NEW (1.7.1): edges of the observed pixels centred on x (increasing, >= 2 pixels): halfway between
 pixel_kernel               salvador/rotation.py           A profile averaged over pixels of width dv (km/s), from -half_width to +half_width,
 PlotManager                salvador/plotting.py           Plot of a line, created once and updated after every fit: spectrum and synthetics (left),
 prepare_parallel_star      salvador/cli.py                Before starting the workers: compute the shared resources that workers would otherwise
@@ -120,6 +121,7 @@ star_macroturbulence       salvador/rotation.py           Macroturbulence [km/s]
 stop_run                   salvador/cli.py                Stop the run (exit command 'e', or too many errors): temporary files are removed.
 strip_ion                  salvador/elements.py           Return the bare element symbol: 'FeII' -> 'Fe', 'FeIII' -> 'Fe', 'Fe' -> 'Fe'.
 template_shift             salvador/fitting.py            Local wavelength shift of an observed line, by fitting a template (NEW 1.4.0).
+to_pixels                  salvador/fitting.py            NEW (1.7.1): a synthetic spectrum (wave increasing, flux (Npts,) or (N, Npts) on the same wave)
 use_saturated_species      salvador/summary.py            NEW (1.4.0): the lines rejected only by the slope of the curve of growth (flag -4) are used
 velocity_grid              salvador/rotation.py           Resample a spectrum on a grid uniform in velocity (log wavelength) with step dv [km/s].
 vmac_brewer                salvador/rotation.py           Brewer et al. (2016), eq. (2): dwarfs (logg >= 4) 2.202 exp(0.0019 dT) + 1.30, subgiants

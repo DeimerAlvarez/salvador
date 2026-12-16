@@ -6,8 +6,13 @@ computed for every line (before 1.1.0: only ionized species): the stand-in has n
 logg + 0.10, so d_logg of both lines is 99.99 (the fit stopped by the missing synthetic gives
 99.99) and so are the total errors. 1.4.0, case ABU2: the new local RV correction (template fit,
 NPIX_RV) finds the Fe line 0.04 pixels to the blue (before, from the centre of the line: 0.13 pixels
-to the red): A(Fe) +0.01 dex, d_Teff and d_vt -0.01; the fits at the new abundances use synthetics
-interpolated by the stand-in (FAKE_K2_INTERPOLATE)."""
+to the red): A(Fe) +0.01 dex, d_Teff and d_vt -0.01; the fits at the new abundances used synthetics
+interpolated by the stand-in (FAKE_K2_INTERPOLATE). 1.7.1 (synthetics averaged over the observed
+pixels, interpolation in abundance on the curve of growth): ABU2, A(Fe) and A(Mg) -0.01 dex, d_Teff
+and d_vt change by 0.01-0.02 dex; MOLEC, sigma_fit +0.001 and Q -0.01. The synthetics of the new
+abundances were computed with K2 and added to the cache of ABU2 (Mg: the model and the models with
+Teff + 100 K and vt + 0.1 km/s, as for 1.7.0), so no synthetic is interpolated any more; logg + 0.10
+is still missing (d_logg 99.99)."""
 import pytest
 
 from conftest import KEYWORDS, prepare_case, run_salvador
@@ -45,8 +50,6 @@ def runs(tmp_path_factory):
             ew = next((f for f in (source / 'expected').glob('*.fit') if not f.stem.endswith(('_isor', '_rot'))), None)
             path = tmp_path_factory.mktemp(name) / 'run'
             env = prepare_case(source, path, ew)
-            if name == 'ABU2':
-                env['FAKE_K2_INTERPOLATE'] = '1'      # see the docstring (1.4.0)
             done[name] = run_salvador(path, env, answers=CASES[name][0])
         return done[name]
     return get
@@ -59,7 +62,7 @@ def test_results_as_expected(runs, name):
     missing = [c for c in run.k2_calls if c.startswith('MISSING')]
     # every synthetic from the cache, except the ABU2 fit with logg + 0.10 (see the docstring)
     assert all(name == 'ABU2' and 'g087' in c for c in missing), missing
-    assert name == 'ABU2' or not any(c.startswith('INTERPOLATED') for c in run.k2_calls)
+    assert not any(c.startswith('INTERPOLATED') for c in run.k2_calls)
     for result in CASES[name][1]:
         assert rows(run.path / result) == rows(KEYWORDS / name / 'expected' / result), result
 

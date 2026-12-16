@@ -7,7 +7,8 @@ import numpy as np
 import pytest
 
 from salvador.config import Config, cfg
-from salvador.fitting import MCInputs, abu_mc_line, continuum_sigma, extend_in_abundance, interp_in_abundance
+from salvador.fitting import (ABU_INTERP, MCInputs, abu_mc_line, continuum_sigma, extend_in_abundance,
+                              interp_in_abundance)
 from salvador.normalization import norm2
 
 X = np.arange(-0.4, 0.4, 0.02)                   # observed pixels [A], relative to the line
@@ -40,7 +41,8 @@ def expected_error(d0, snr):
 def test_extension_inside_and_outside_the_range():
     p = inputs(7.0)
     inside = np.array([6.85, 7.1])
-    assert np.allclose(extend_in_abundance(inside, p.abu, p.spectra), interp_in_abundance(inside, p.abu, p.spectra))
+    assert np.allclose(extend_in_abundance(inside, p.abu, p.spectra), interp_in_abundance(inside, p.abu, p.spectra, ABU_INTERP))
+    assert np.allclose(extend_in_abundance(inside, p.abu, p.spectra), 1 - depth(inside), atol=2e-4)     # NEW: exact
     outside = np.array([6.0, 7.4])
     # exact (exponential), except in the far wings (depth < DEPTH_MIN: linear)
     assert np.allclose(extend_in_abundance(outside, p.abu, p.spectra), 1 - depth(outside), atol=2e-4)

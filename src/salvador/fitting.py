@@ -20,16 +20,88 @@ from specutils.manipulation import extract_region
 from .config import SYNTH_OUT, cfg, init_ans, plt
 from .k2_interface import autok
 
-def interp_in_abundance(abu_new, abu, spectra):
-    """Linear interpolation in abundance of a set of spectra, for all pixels at once.
-    abu: (N,) increasing; spectra: (N, Npix); abu_new: (M,). Returns (M, Npix).
-    Same formula and edge clamping as np.interp applied pixel by pixel."""
+def interp_in_abundance(abu_new, abu, spectra, kind='linear'):
+    """Interpolation in abundance of a set of spectra, for all pixels at once.
+    abu: (N,) increasing; spectra: (N, Npix); abu_new: (M,), clamped to the range of abu.
+    Returns (M, Npix).
+
+    kind 'linear': linear in the flux between the two nearest spectra (same formula and edge
+    clamping as np.interp applied pixel by pixel). NEW (1.7.1): kind 'cog' (ABU_INTERP, abundances of the
+    fit): the depth 1 - F of each pixel interpolated quadratically in ln(depth) through the three
+    nearest spectra (linearly with N = 2); exact on the linear part of the curve of growth, where
+    the depth is proportional to 10^A, where the linear interpolation of the flux (0.2 dex apart)
+    gives lines too deep between the synthetics and abundances ~0.005 dex too low. Pixels with a
+    depth below DEPTH_MIN in one of the spectra stay linear in the flux. Outside the range the MC
+    extrapolates ln(depth) linearly (extend_in_abundance), so the two agree at the edges."""
     abu = np.asarray(abu, dtype=float)
     spectra = np.asarray(spectra, dtype=float)
     abu_new = np.clip(np.asarray(abu_new, dtype=float), abu[0], abu[-1])
     j = np.clip(np.searchsorted(abu, abu_new, side='right') - 1, 0, len(abu) - 2)
     slope = (spectra[j + 1] - spectra[j]) / (abu[j + 1] - abu[j])[:, None]
-    return slope * (abu_new - abu[j])[:, None] + spectra[j]
+    linear = slope * (abu_new - abu[j])[:, None] + spectra[j]
+    if kind == 'linear':
+        return linear
+    n = min(3, len(abu))
+    first = np.clip(np.abs(abu[None, :] - abu_new[:, None]).argmin(axis=1) - 1, 0, len(abu) - n)
+    idx = first[:, None] + np.arange(n)                     # (M, n): the n nearest spectra
+    nodes = abu[idx]
+    weights = np.ones(idx.shape)                            # Lagrange weights
+    for a in range(n):
+        for b in range(n):
+            if a != b:
+                weights[:, a] *= (abu_new - nodes[:, b]) / (nodes[:, a] - nodes[:, b])
+    depth = 1.0 - spectra[idx]                              # (M, n, Npix)
+    ok = np.all(depth > DEPTH_MIN, axis=1)
+    log_depth = np.log(np.where(depth > DEPTH_MIN, depth, 1.0))
+    return np.where(ok, 1.0 - np.exp(np.einsum('mn,mnp->mp', weights, log_depth)), linear)
+
+
+def pixel_edges(x: np.ndarray, gap: float = 1.5) -> tuple[np.ndarray, np.ndarray]:
+    """NEW (1.7.1): edges of the observed pixels centred on x (increasing, >= 2 pixels): halfway between
+    adjacent pixels. At the two ends, and next to a gap (a step more than gap times the step on the
+    other side, e.g. between the two regions of ABU2), the pixel is symmetric about its centre."""
+    step = np.diff(x)
+    left = np.r_[step[:1], step]            # step to the previous pixel (the first: to the next)
+    right = np.r_[step, step[-1:]]
+    gap_left, gap_right = left > gap * right, right > gap * left
+    left, right = np.where(gap_left, right, left), np.where(gap_right, left, right)
+    return x - left / 2, x + right / 2
+
+
+def to_pixels(x, wave, flux) -> np.ndarray:
+    """NEW (1.7.1): a synthetic spectrum (wave increasing, flux (Npts,) or (N, Npts) on the same wave)
+    averaged over each observed pixel centred on x (in any order, e.g. the two regions of ABU2),
+    as a detector integrates the flux over the pixel: the exact mean of the linear interpolation of
+    the synthetic between the pixel edges (pixel_edges); outside wave the flux is constant (as
+    np.interp). Before, the synthetics were
+    sampled at the pixel centres (np.interp): when the pixel is not much smaller than the
+    resolution element the observed lines are shallower than the synthetic at the same abundance,
+    e.g. -0.01 dex at 4 pixels per FWHM (ESPRESSO).
+
+    Returns:
+        The flux on x, shape (len(x),) or (N, len(x)).
+    """
+    x = np.asarray(x, dtype=float)
+    wave = np.asarray(getattr(wave, 'value', wave), dtype=float)
+    flux = np.asarray(getattr(flux, 'value', flux), dtype=float)
+    if x.size < 2:
+        return np.interp(x, wave, flux) if flux.ndim == 1 else np.array([np.interp(x, wave, f) for f in flux])
+    cum = np.concatenate([np.zeros(flux.shape[:-1] + (1,)),
+                          np.cumsum(0.5 * (flux[..., 1:] + flux[..., :-1]) * np.diff(wave), axis=-1)], axis=-1)
+
+    def integral(e):
+        """Integral of the interpolated flux from wave[0] to e."""
+        j = np.clip(np.searchsorted(wave, e, side='right') - 1, 0, wave.size - 1)
+        nxt = np.minimum(j + 1, wave.size - 1)
+        span = wave[nxt] - wave[j]
+        t = np.where(span > 0, np.clip((e - wave[j]) / np.where(span > 0, span, 1.0), 0.0, 1.0), 0.0)
+        f_e = flux[..., j] * (1 - t) + flux[..., nxt] * t
+        return cum[..., j] + (e - wave[j]) * (flux[..., j] + f_e) / 2
+
+    order = np.argsort(x, kind='stable')
+    lo, hi = np.empty_like(x), np.empty_like(x)
+    lo[order], hi[order] = pixel_edges(x[order])
+    return (integral(hi) - integral(lo)) / (hi - lo)
 
 
 MISSING_SIGMA = 99.999      # profile error not available (as summary.MISSING_SIGMA)
@@ -45,6 +117,7 @@ MC_EDGE_MAX = 0.01          # fraction of the results at the edges above which t
 MC_EDGE_LIMIT = 0.16        # fraction at one edge from which the error is a lower limit (a percentile there)
 MC_BLOCK = 25               # simulated observations fitted together (memory)
 DEPTH_MIN = 1e-4            # smallest depth extrapolated exponentially (extend_in_abundance)
+ABU_INTERP = 'cog'          # NEW (1.7.1): interpolation in abundance of the synthetics of the fit (interp_in_abundance)
 NORM1_DELTA = 0.005         # continuum points of the synthetic for NORM = 1 (as norm1)
 NORM1_MIN_POINTS = 10       # fewer continuum points: norm1 does not normalize
 DER_SNR_NOISE = 1.482602 / np.sqrt(6.0)     # noise / median |2 f_i - f_(i-2) - f_(i+2)| (Gaussian noise)
@@ -482,17 +555,10 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
         fity = fit.flux.value
 
     ### first guess of the abundance from the entire grid of synthetic
-    if fit11 is not None:
-        mask_reg1 = (wl_syn.value > fit1) & (wl_syn.value < fit2)
-        mask_reg2 = (wl_syn.value > fit11) & (wl_syn.value < fit22)
-        mask = mask_reg1 | mask_reg2
-    else:
-        mask = (wl_syn.value > fit1) & (wl_syn.value < fit2)
-
-    wl_syn2 = np.array(wl_syn[mask])
-    syn_br2 = {f'syn_{i}_br2': xtmp[mask] for i, xtmp in enumerate(fl_syn_br)}
-    ss = np.array([syn_br2[f'syn_{k}_br2'] for k in range(len(abu))])
-    chis = np.array([np.sum(((fity - (fake2 := np.interp(fitx, wl_syn2, ss[k]))) ** 2) / fake2) for k in range(len(abu))])
+    # NEW (1.7.1): the synthetics averaged over the observed pixels (to_pixels), as the detector does; before,
+    # sampled at the pixel centres
+    ss_fitx = to_pixels(fitx, wl_syn, np.array([getattr(f, 'value', f) for f in fl_syn_br]))
+    chis = np.sum((fity - ss_fitx) ** 2 / ss_fitx, axis=1)
     minind = np.argmin(chis)
     abu_fin = np.round(abu[minind], 2)
 
@@ -503,17 +569,16 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     ind2 = max(mindif - 1, 0)
 
     type_abu = str(param1['tana'])
+    kind = ABU_INTERP if type_abu != 'ISOR' else 'linear'     # NEW (1.7.1): see interp_in_abundance
     if type_abu != 'ISOR':
         abu3 = np.arange(abu[ind2], abu[ind1], 0.01)
     elif type_abu == 'ISOR':
         abu3 = np.arange(abu[ind2], abu[ind1]+1, 1)
 
     ### determination of the abundance from the 3 synthetic spectra
-    # SPEED: vectorized. Same result as the former nested np.interp loop (per pixel x per abundance):
-    # the synthetics are first resampled on the observed pixels, then interpolated in abundance.
-    ss = np.array([syn_br2[f'syn_{k}_br2'] for k in range(len(abu))])
-    ss_fitx = np.array([np.interp(fitx, wl_syn2, ss_k) for ss_k in ss])
-    grid_fitx = interp_in_abundance(abu3, abu, ss_fitx)
+    # SPEED: vectorized: the synthetics are first resampled on the observed pixels, then interpolated
+    # in abundance.
+    grid_fitx = interp_in_abundance(abu3, abu, ss_fitx, kind)
     chis = np.sum((fity - grid_fitx) ** 2 / grid_fitx, axis=1)
     minind = np.argmin(chis)
     abu_fin = np.round(abu3[minind], 2)
@@ -528,7 +593,7 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     wl_syn2 = np.array(wl_syn[mask])
     syn_br2 = {f'syn_{i}_br2': xtmp[mask] for i, xtmp in enumerate(fl_syn_br)}
     ss = np.array([syn_br2[f'syn_{k}_br2'] for k in range(len(abu))])
-    fake = interp_in_abundance(np.array([abu_fin]), abu, ss)[0] # SPEED: vectorized
+    fake = interp_in_abundance(np.array([abu_fin]), abu, ss, kind)[0] # SPEED: vectorized
 
     # EW determination on the best fit (used only with a grid of synthetic spectra: with K2 the EW
     # of the line alone is computed by eqw_k2).
@@ -579,7 +644,7 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
         wave_obs_cut = norm_dop2.spectral_axis.value[mask_obs1]
         flux_obs_cut = norm_dop2.flux.value[mask_obs1]
 
-        flux_syn_interp = np.interp(wave_obs_cut, wl_best.value, fl_best.value)
+        flux_syn_interp = to_pixels(wave_obs_cut, wl_best, fl_best)
 
         df_final = pd.DataFrame({'Codice_Riga': nelem,
                     'Lambda': line,
@@ -644,10 +709,9 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
             levels.setdefault(round(float(a), 6), (w, f))
         abu_levels = np.array(sorted(levels))
         if len(abu_levels) >= 2:
-            ss_plot = np.array([np.interp(fitx, np.asarray(getattr(levels[a][0], 'value', levels[a][0])),
-                                          np.asarray(getattr(levels[a][1], 'value', levels[a][1]))) for a in abu_levels])
+            ss_plot = np.array([to_pixels(fitx, *levels[a]) for a in abu_levels])
             abu3_plot = np.round(np.arange(abu_levels[0], abu_levels[-1] + step_plot / 2, step_plot), 2)
-            grid_plot = interp_in_abundance(abu3_plot, abu_levels, ss_plot)
+            grid_plot = interp_in_abundance(abu3_plot, abu_levels, ss_plot, kind)
             chis_plot = np.sum((fity - grid_plot) ** 2 / grid_plot, axis=1)
 
 
@@ -659,13 +723,12 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     if type_abu != 'ISOR':
         if do_best and cfg.calc_best == 'y':
             (_, w_lo, f_lo), _, (_, w_hi, f_hi) = around_best
-            dflux = (np.interp(fitx, np.asarray(getattr(w_hi, 'value', w_hi)), np.asarray(getattr(f_hi, 'value', f_hi)))
-                     - np.interp(fitx, np.asarray(getattr(w_lo, 'value', w_lo)), np.asarray(getattr(f_lo, 'value', f_lo))))
+            dflux = to_pixels(fitx, w_hi, f_hi) - to_pixels(fitx, w_lo, f_lo)
             sigma_fit = profile_sigma(dflux, SIGMA_STEP, SNR)
         else:
             lo, hi = np.clip([abu_fin - SIGMA_STEP, abu_fin + SIGMA_STEP], abu[0], abu[-1])
             if hi > lo:
-                f_lo, f_hi = interp_in_abundance(np.array([lo, hi]), abu, ss_fitx)
+                f_lo, f_hi = interp_in_abundance(np.array([lo, hi]), abu, ss_fitx, kind)
                 sigma_fit = profile_sigma(f_hi - f_lo, (hi - lo) / 2, SNR)
 
     ###
@@ -675,13 +738,13 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     ### NEW (1.6.0): fit-quality ratio Q on the pixels of the chi2 region(s), with the best fit (the
     ### K2 synthetic at the final abundance, or the synthetics of the fit interpolated at it). Not
     ### for ISOR, as sigma_fit.
-    q_fit = fit_quality(fity, np.interp(fitx, wl_syn2, fake), SNR) if type_abu != 'ISOR' else MISSING_Q
+    q_fit = fit_quality(fity, to_pixels(fitx, wl_syn2, fake), SNR) if type_abu != 'ISOR' else MISSING_Q
 
     ### NEW (1.7.0): inputs of the Monte Carlo (abu_mc_line): the observed pixels of the chi2
     ### region(s) and the synthetics of the fit on them (before: the points of the synthetic spectrum
     ### in the first region only)
     abu_arr = np.asarray(abu, dtype=float)
-    param_mc = MCInputs(fitx=fitx, model=interp_in_abundance(np.array([abu_fin]), abu_arr, ss_fitx)[0], abu=abu_arr,
+    param_mc = MCInputs(fitx=fitx, model=interp_in_abundance(np.array([abu_fin]), abu_arr, ss_fitx, kind)[0], abu=abu_arr,
                         spectra=ss_fitx, abu_fin=float(abu_fin), sigma_fit=sigma_fit,
                         fine=np.asarray(abu3, dtype=float) if type_abu == 'ISOR' else None,
                         # NEW (1.7.0): error of the continuum and noise of the fit (Q)
@@ -795,7 +858,7 @@ def continuum_sigma(wvl: np.ndarray, line: float, snr: float, wv_left: Sequence[
 def extend_in_abundance(abu_new: np.ndarray, abu: np.ndarray, spectra: np.ndarray) -> np.ndarray:
     """Synthetics at the abundances abu_new from the synthetics of the fit (abu, spectra).
 
-    Inside the range of abu: linear interpolation in abundance, as in the fit (interp_in_abundance).
+    Inside the range of abu: interpolation in abundance as in the fit (interp_in_abundance, ABU_INTERP).
     Outside it: the depth 1 - F of each pixel extrapolated exponentially from the last two synthetics
     (exact on the linear part of the curve of growth, where the depth is proportional to 10^A), or
     linearly where the depth is below DEPTH_MIN; the depth is kept between 0 and 1.
@@ -811,7 +874,7 @@ def extend_in_abundance(abu_new: np.ndarray, abu: np.ndarray, spectra: np.ndarra
     abu_new = np.asarray(abu_new, dtype=float)
     abu = np.asarray(abu, dtype=float)
     spectra = np.asarray(spectra, dtype=float)
-    out = interp_in_abundance(abu_new, abu, spectra)
+    out = interp_in_abundance(abu_new, abu, spectra, ABU_INTERP)
     for sel, i0, i1, i_edge in ((abu_new < abu[0], 0, 1, 0), (abu_new > abu[-1], -2, -1, -1)):
         if not np.any(sel):
             continue

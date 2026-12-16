@@ -112,8 +112,8 @@ def test_lines_rejected_by_the_fit_quality(tmp_path):
     assert run.returncode == 0, run.output
     assert 'fit quality Q <= 2.0' in run.output
     flags = {r[1]: (r[8], r[-1]) for r in rows(path / f'{STAR}.fit')}
-    assert flags['7489.578'] == ('2.52', '-6') and flags['7555.597'] == ('2.17', '-6')
-    assert flags['7461.519'] == ('1.29', '1') and flags['7711.721'] == ('1.17', '1')
+    assert flags['7489.578'] == ('2.52', '-6') and flags['7555.597'] == ('2.16', '-6')        # 1.7.1: Q +-0.01-0.02
+    assert flags['7461.519'] == ('1.31', '1') and flags['7711.721'] == ('1.18', '1')
     assert run.output.count('(flag -6)') == 2
     assert 'Ti (22.00): all its lines rejected by the fit quality' in run.output
     assert 'Ni (28.00): all its lines rejected by the fit quality' in run.output

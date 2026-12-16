@@ -69,7 +69,8 @@ def test_solar_ref_changes_only_the_ratios(tmp_path):
     final = {row[1]: row for row in rows(path / 'abundance_final.txt')}
     expected = {row[1]: row for row in rows(EXPECTED_SUBSET / 'abundance_final.txt')}
     assert {code: row[7] for code, row in final.items()} == {code: row[7] for code, row in expected.items()}
-    assert {code: row[3] for code, row in final.items()} == {'26.00': '-1.35', '22.00': '0.25', '26.01': '-1.61', '28.00': '-0.34'}
+    # 1.7.1: [Ti/Fe] 0.25 -> 0.26 (A(Ti) +0.01 dex, see test_keywords)
+    assert {code: row[3] for code, row in final.items()} == {'26.00': '-1.35', '22.00': '0.26', '26.01': '-1.61', '28.00': '-0.34'}
 
 
 # ------------------------------------------------------------------------- ISOR
