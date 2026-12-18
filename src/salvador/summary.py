@@ -19,6 +19,11 @@ MISSING_SIGMA = 99.999      # profile error not available (no SNR, no synthetics
 FLAG_Q = -6        # NEW (1.6.0): rejected by the quality of the fit (Q_MAX)
 MISSING_Q = 99.99  # fit-quality ratio not available (no SNR, isotopic ratios)
 SATURATION_SLOPE = 0.35     # NEW: COG slope that separates the saturated lines in saturation_check
+# NEW (1.7.2): passes of the sigma-clipping of the line abundances (SCLIP). One pass: the median and
+# the MAD are already robust to the outliers, and each further pass computes the MAD without the tails
+# removed by the previous one, so the cut narrows and removes good lines (before: up to 5 passes,
+# the astropy default; at SCLIP = 2 about 5 of 60 Gaussian lines instead of 3)
+SCLIP_PASSES = 1
 
 
 def reduced_ew(ew: float, line: float) -> float:
@@ -187,7 +192,7 @@ def _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors=None, sele
     """Common core of extract_abu_fe, extract_abu and extract_abu_isor.
 
     Selects the valid lines of the species nel (abundance != 99.99 and flag select_flag), sigma-clips
-    them if clip (median and MAD, SCLIP sigma; only with 3 or more lines and a non-zero dispersion)
+    them if clip (median and MAD, SCLIP sigma, SCLIP_PASSES pass; only with 3 or more lines and a non-zero dispersion)
     and sets flag 1, in place, for the lines used. Returns None if there are no valid lines, otherwise a dict:
       n       number of lines used
       mean    mean of the (absolute) values of the lines used
@@ -214,7 +219,7 @@ def _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors=None, sele
     if clip and nlin >= 3:
         disp = mad_std(abu_elem)
         if np.isfinite(disp) and disp > 0.0:
-            clipped_abu = sigma_clip(abu_elem, sigma=cfg.sclip, cenfunc='median', stdfunc=mad_std)
+            clipped_abu = sigma_clip(abu_elem, sigma=cfg.sclip, maxiters=SCLIP_PASSES, cenfunc='median', stdfunc=mad_std)
             if clipped_abu.count() > 0:
                 clip_mask = ~clipped_abu.mask
                 nlin = clipped_abu.count()

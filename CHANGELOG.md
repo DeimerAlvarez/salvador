@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.7.2
+
+### Fixed
+
+* Sigma-clipping of the line abundances (`SCLIP`): one pass. It was repeated up to five times (the
+  default of astropy's `sigma_clip`, never set). With the median and the MAD, which the outliers do
+  not affect, each further pass computes the MAD without the tails removed by the previous one, so
+  the cut narrows and good lines are discarded, and the error of the mean is too small. With
+  `SCLIP = 2`, of 60 lines with Gaussian errors about 5 were discarded instead of 3; in the 7 NGC
+  6749 giants (PEPSI, 51-58 Fe I lines) 3-16 lines instead of 3-9, with [Fe/H] changing by up to
+  0.03 dex. With `SCLIP = 3` (as in the tutorial) the results do not change. The number of passes
+  is `SCLIP_PASSES` in `summary.py`; the clipping is still done only from 3 lines.
+
 ## 1.7.1
 
 ### Fixed
