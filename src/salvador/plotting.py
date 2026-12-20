@@ -349,7 +349,8 @@ class PlotManager:
         if data['type_abu'] != 'ISOR':
             self.scatter_chi_minimo.set_label(f'A({elem})={abu_fin:.2f}')
         elif data['type_abu'] == 'ISOR':
-            self.scatter_chi_minimo.set_label(f'ISOR ({elem})={abu_fin:.0f}')
+            # NEW (1.8.0): a lower or upper limit (line_analysis.classify_isor)
+            self.scatter_chi_minimo.set_label(data.get('isor_label', f'ISOR ({elem})={abu_fin:.0f}'))
         self.ax2.legend(loc='best', frameon=True, edgecolor='k')
         self.ax2.set_xlim(abund_cut[0], abund_cut[-1])
         self.ax2.set_ylim(min(chi_cut) - padding, max(chi_cut) + padding)

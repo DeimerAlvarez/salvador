@@ -24,7 +24,9 @@ CASES = {
     # the Fe line, EW = 146 mA at 8805 A, slope 0.34, gets flag -4, and is used as the only Fe I line)
     'ABU2': (None, ['star10uc.fit', 'abundance_final.txt']),
     # interactive, NORM = 2, ABS abundance of C. Every line accepted with 'y': ratio 5 (the run of
-    # the author, with interactive adjustments, gave 3); the ABU lines are outside the spectrum
+    # the author, with interactive adjustments, gave 3); the ABU lines are outside the spectrum. 1.8.0: the
+    # sensitivity to the minor isotope (ISOR_NSIG) needs the synthetics at the ratios 10000 and 4,
+    # computed with K2 and added to the cache; the line is a measurement (LIM = D)
     'ISOR': ('y\n' * 20, ['CS29497-034_C_rv_isor.fit', 'abundance_final_isor.txt']),
     # interactive, NORM = 2, ABS abundances of N and O: no EW, EP and log gf for molecules
     'MOLEC': ('y\n' * 20, ['M54_LR2_1500138_norm_rvc.fit', 'abundance_final.txt']),

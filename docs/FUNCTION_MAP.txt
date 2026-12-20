@@ -64,6 +64,10 @@ init_parallel_worker       salvador/parallel.py           Runs once in each work
 interp_in_abundance        salvador/fitting.py            Interpolation in abundance of a set of spectra, for all pixels at once.
 is_line_in_grid            salvador/spectra_io.py         True if the wavelength range in the name of a grid synthetic (..._w1_w2.nb) contains the line.
 isolate_pure_line          salvador/fitting.py            Part of a synthetic profile that belongs to the main line only: from the minimum, outwards
+isor_fraction              salvador/fitting.py            NEW (1.8.0): fraction of the minor isotope, 1 / (ratio + 1), for an isotopic ratio of ISOR
+isor_limit                 salvador/fitting.py            NEW (1.8.0): result of an ISOR line from the fraction of the minor isotope x and its error
+isor_sensitivity           salvador/fitting.py            NEW (1.8.0): fraction of the minor isotope x = 1 / (ratio + 1) of an ISOR line and its error,
+isor_star_limit            salvador/summary.py            NEW (1.8.0): isotopic ratio of the species nel of a star: 'D' and the mean of the measured lines
 k2_linelist                salvador/k2_interface.py       Linelist file to pass to K2 for the window [w1, w2] (A). The last 3 windows are kept.
 K2FormatError              salvador/k2_interface.py       The EW file of K2 (info_ew.txt) has no slope of the curve of growth: K2 is older than the
 label_width                salvador/plotting.py           Width [pt] of a tick label: digits DIGIT_EM wide, the point half of it.

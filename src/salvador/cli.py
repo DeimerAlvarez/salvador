@@ -32,8 +32,8 @@ from .parallel import cleanup_parallel_work, ensure_models, init_parallel_worker
 from .plotting import fe_diagnostic_plot
 from .rotation import check_rotat_settings
 from .spectra_io import cleaning_tmp_files, model_name_codes, read_spec, select_grid_synthetics
-from .summary import (FLAG_Q, FLAG_SIGMA, FLAG_SLOPE, SATURATION_SLOPE, describe_ew_selection, ew_selection_flag,
-                      extract_abu_isor, q_available, reduced_ew, saturation_check, sigma_available, slope_available,
+from .summary import (FLAG_ISOR_LL, FLAG_ISOR_UL, FLAG_Q, FLAG_SIGMA, FLAG_SLOPE, SATURATION_SLOPE, describe_ew_selection,
+                      ew_selection_flag, extract_abu_isor, isor_star_limit, q_available, reduced_ew, saturation_check, sigma_available, slope_available,
                       species_rejected_by_fit_quality, star_abundance_rows, use_saturated_species)
 
 ###
@@ -241,6 +241,10 @@ def _analyse_line(task):
 
         if Abu != 99.99 and not (cfg.ep_min <= EP <= cfg.ep_max) and EP != 99.999 and not tana.startswith(('ROTAT', 'MOLEC', 'ABU2', 'ISOR')):
             rec['flag'] = -2
+
+        # NEW (1.8.0): ISOR limits (fitting.isor_limit): not used for the mean ratio, no parameter errors
+        if tana == 'ISOR' and results.get('limit', 'D') != 'D':
+            rec['flag'] = FLAG_ISOR_LL if results['limit'] == 'LL' else FLAG_ISOR_UL
 
         if Abu == 99.99:    # FIX: also ISOR (before, a rejected ISOR line kept flag 0)
             rec['flag'] = -3
@@ -531,8 +535,10 @@ def run() -> None:
         f.write('#ERROR\t\t= total error of ISOR. Sum in quadrature of of E_INT + E_PARAM \n')
         f.write('#E_INT\t\t= internal error. Sigma / sqrt(N_LIN) or MC error \n')
         f.write('#E_PARAM\t= atmospheric params error. Sum in quadrature of error due to Teff, logg, and vt \n')
+        f.write('#LIM\t\t= D (mean of the measured lines), LL (no measured line: the largest lower limit), \n')
+        f.write('#\t\t  UL (the smallest upper limit), - (no line) \n')
         f.write('#' + '-'*110 + '\n')
-        f.write('#STAR                            CODE  N_LIN   ISOR  ERROR  E_INT  E_PARAM\n')
+        f.write('#STAR                            CODE  N_LIN   ISOR  ERROR  E_INT  E_PARAM  LIM\n')
 
 
     ### logs of the parallel workers of a previous run
@@ -669,6 +675,9 @@ def run() -> None:
             f.write('#   FLAG =  1  (USED LINE)\n')
             f.write('#   FLAG =  0  (REJ. SIGMA-CLIPPING)\n')
             f.write('#   FLAG = -3  (REJ. ISOR)\n')
+            # NEW (1.8.0): limits (ISOR_NSIG)
+            f.write('#   FLAG = -7  (LOWER LIMIT: minor isotope not detected; ISOR = limit)\n')
+            f.write('#   FLAG = -8  (UPPER LIMIT: chi2 minimum at the ratio 1; ISOR = limit)\n')
             f.write('#' + '-'*39 + '\n')
             f.write('#SPECTRUM                           LINE   ELEM   ISOR  eMC\n')
 
@@ -879,15 +888,18 @@ def run() -> None:
 
                 for nel in other_nelems:
                     nlin, mean, sigma, flag_line_isor, s_param, s_int = extract_abu_isor(nelem, abu, abu_mc, nel, flag_line_isor, param_errors=(abu_pT,abu_pg,abu_pv))
+                    lim, mean = isor_star_limit(nelem, abu, nel, flag_line_isor, nlin, mean)    # NEW (1.8.0)
                     # FIX: append moved inside the loop (before, only the last species was written)
-                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {mean:>5.0f}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}")
+                    # FIX (1.8.0): a missing ratio as 99.99 (_isor_txt; before, written as 100)
+                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}  {lim:>3}")
 
             # --- Case without parameter errors ---
             else:
                 for nel in other_nelems:
                     nlin, mean, sigma, flag_line_isor, s_param, s_int = extract_abu_isor(nelem, abu, abu_mc, nel, flag_line_isor)
+                    lim, mean = isor_star_limit(nelem, abu, nel, flag_line_isor, nlin, mean)    # NEW (1.8.0)
                     # FIX: append moved inside the loop (before, only the last species was written)
-                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {mean:>5.0f}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}")
+                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}  {lim:>3}")
 
             # Write all the generated lines to the final file in ONE operation.
             with open('abundance_final_isor.txt', 'a+') as f:

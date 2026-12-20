@@ -1,5 +1,40 @@
 # Changelog
 
+## 1.8.0
+
+### Added
+
+* ISOR: lower and upper limits of the isotopic ratio. Before, the ratio of the chi2 minimum was
+  always given as a measurement, also when the lines of the minor isotope were below the noise (the
+  ratio then followed the noise) and when the observed feature was stronger than all the synthetics
+  (the ratio was 1, where the search stops). For the final fit of each ISOR line salvador now
+  computes two more K2 synthetics, without the minor isotope (ratio 10000) and at the ratio 4, and
+  fits the fraction of the minor isotope x = 1/(ratio + 1) by least squares, with the profile linear
+  in x (`fitting.isor_sensitivity`); its error is 1/(SNR sqrt(sum D^2)), as `sigma_fit`, times the
+  fit quality Q when Q > 1. With the new keyword `ISOR_NSIG` (default 3; 0 = not used, as before):
+  * x < ISOR_NSIG sigma: the minor isotope is not detected and the ratio is a lower limit,
+    1/(max(x, 0) + ISOR_NSIG sigma) - 1 (flag -7 in `<star>_isor.fit`); a lower limit below 1 does
+    not constrain the ratio and the line is rejected (flag -3);
+  * detected with the chi2 minimum at the ratio 1: an upper limit, 1/(x - ISOR_NSIG sigma) - 1, at
+    least 1 (flag -8);
+  * a line whose chi2 still decreased towards higher ratios after the iterations (before: rejected,
+    'Out of limit of calculation') is a lower limit when the minor isotope is not detected.
+  Limits have no Monte Carlo error (99.99) and no parameter errors, and are not used in the mean
+  ratio. `abundance_final_isor.txt` has the new column LIM: D (mean of the measured lines), LL (no
+  measured line: the largest lower limit), UL (the smallest upper limit) or - (no line). The plot of
+  a limit shows `ISOR (X) > value` or `< value` (`fitting.isor_limit`, `summary.isor_star_limit`,
+  `line_analysis.classify_isor`). Not in grid mode (no K2), nor in the parameter-error reruns.
+  On the UVES spectra of the extremely metal-poor giants of Spite et al. (2006) (13CH at 4230.30,
+  4231.45, 4236.55 A; 33 stars, 99 features), the ratio of each feature with the minor isotope
+  detected does not change (41 features); 25 features measured before (ratios 1-113, mostly in stars
+  without CH lines or with weak ones) are now limits, as are 25 features rejected before, and the
+  mean ratio of a star changes when some of its features become limits.
+
+### Fixed
+
+* `abundance_final_isor.txt`: a species without measured lines had the ratio written as 100 (99.99
+  with 0 decimals); now 99.99, as in `<star>_isor.fit`.
+
 ## 1.7.2
 
 ### Fixed

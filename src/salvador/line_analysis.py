@@ -10,7 +10,7 @@ from .elements import abu_absolute, define_abu0
 from .k2_interface import autok, eqw_k2
 from .spectra_io import readsyn
 from .normalization import find_clipped_regions, norm1, norm2, norm3
-from .fitting import abu_determination, abu_mc_line, convolve_gauss, convolve_gauss2, mc_seed, new_res_est, template_shift
+from .fitting import abu_determination, abu_mc_line, convolve_gauss, convolve_gauss2, isor_limit, mc_seed, new_res_est, template_shift
 from .rotation import analysis_rotat
 from .plotting import NullPlotter, PlotManager
 
@@ -461,11 +461,32 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
         abu_err_mc = abu_mc_line(param_mc, snr, seed=mc_seed(param1)) if save_plot and ct_elem < 10 else 99.99
         return ew_k2, EP, loggf, slope, abu_err_mc
 
-    def abundance_result(answer, ew_k2, EP, loggf, slope, abu_err_mc):
-        """Result of an abundance (or isotopic ratio) line, as read by salvador.py."""
+    def abundance_result(answer, ew_k2, EP, loggf, slope, abu_err_mc, limit='D'):
+        """Result of an abundance (or isotopic ratio) line, as read by salvador.py. NEW (1.8.0): limit
+        of an ISOR line: 'D' (measured), 'LL' or 'UL' (abu_fin is the limit, see classify_isor)."""
         return {"abu_fin": abu_fin, "answer": answer, "ew_k2": ew_k2, "snr": snr, "abu_err_mc": abu_err_mc, "abu0": abu0, "EP": EP, "loggf": loggf,
                 "slope": slope, "sigma_fit": plot_data.get('sigma_fit', 99.999) if plot_data else 99.999,
-                "q_fit": plot_data.get('q_fit', 99.99) if plot_data else 99.99}
+                "q_fit": plot_data.get('q_fit', 99.99) if plot_data else 99.99, "limit": limit}
+
+    def classify_isor():
+        """NEW (1.8.0): an ISOR line after the final fit is a measurement, a lower limit (minor isotope
+        not detected) or an upper limit (chi2 minimum at the ratio 1), see fitting.isor_limit; for a
+        limit, abu_fin becomes its value (99.99 if rejected) and the plot shows it. 'D' for the other
+        keywords, the parameter-error reruns and the grid mode (no sensitivity)."""
+        nonlocal abu_fin
+        if tana != 'ISOR' or not plot_data:
+            return 'D'
+        x, ex = plot_data.get('isor_x', np.nan), plot_data.get('isor_ex', np.nan)
+        limit, value = isor_limit(abu_fin, x, ex, cfg.isor_nsig)
+        if limit != 'D':
+            abu_fin = value
+            sign = '>' if limit == 'LL' else '<'
+            print(f"Line {line:.3f}: minor isotope fraction {x:.4f} +- {ex:.4f} ({x / ex:.1f} sigma, ISOR_NSIG = {cfg.isor_nsig:g}): "
+                  + (f"ratio {sign} {value:.0f} ({'lower' if limit == 'LL' else 'upper'} limit)" if value != 99.99
+                     else "the lower limit is below 1: line rejected"))
+            plot_data.update({"isor_label": f"ISOR ({elem}) {sign} {value:.0f}" if value != 99.99 else f"ISOR ({elem}): rejected"})
+            show(plot_data)
+        return limit
 
     def rotation_result(answer):
         """Result of a ROTAT line (last fit; 99.99 if rejected), as read by salvador.py."""
@@ -648,9 +669,12 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
 
             elif answer == 'y':
                 refit(answer)
+                limit = classify_isor()             # NEW (1.8.0)
                 plotter.close()
                 if tana.startswith(ABU_KEYS):
                     ew_k2, EP, loggf, slope, abu_err_mc = final_ew_and_mc()
+                    if limit != 'D':
+                        abu_err_mc = 99.99          # no error for a limit
                 break
 
             elif answer in ['r', 'e']:
@@ -662,7 +686,7 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             save_line_plot()
 
         if tana.startswith(ABU_KEYS):
-            return abundance_result(answer, ew_k2, EP, loggf, slope, abu_err_mc)
+            return abundance_result(answer, ew_k2, EP, loggf, slope, abu_err_mc, limit if answer == 'y' else 'D')
         elif tana == 'ROTAT':
             # result of the LAST fit, error from the Monte Carlo; 99.99 if rejected (r)
             return rotation_result(answer)
@@ -728,7 +752,15 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
         # FIX: decide on convergence, not on the iteration counter. Before, a line whose chi2
         # minimum became bracketed exactly at the last allowed step was flagged as out of limit.
         converged = skip_loop or not (chi[-1] <= chi[-2] or chi[0] <= chi[1])
-        if not converged:
+        # NEW (1.8.0): an ISOR line whose chi2 still decreases towards higher ratios may have an
+        # undetected minor isotope: final fit at the largest ratio reached, and a lower limit if its
+        # sensitivity says so (classify_isor); otherwise rejected, as before
+        isor_up = tana == 'ISOR' and not converged and chi[-1] <= chi[-2] and save_flag == 'y'
+        limit = 'D'
+        if isor_up:
+            refit('y')
+            limit = classify_isor()
+        if not converged and limit != 'LL':
             plot_data.update({"abu_fin": 99.99})
             show(plot_data)
             if save_flag == 'y':
@@ -739,8 +771,12 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             return _rejected_result()
         else:
             # final fit (with the synthetics at +-0.2 dex from the best fit for the plot)
-            refit('y')
+            if not isor_up:
+                refit('y')
+                limit = classify_isor()             # NEW (1.8.0)
             if save_flag == 'y':
                 save_line_plot()
             ew_k2, EP, loggf, slope, abu_err_mc = final_ew_and_mc()
-            return abundance_result('y', ew_k2, EP, loggf, slope, abu_err_mc)
+            if limit != 'D':
+                abu_err_mc = 99.99                  # no error for a limit
+            return abundance_result('y', ew_k2, EP, loggf, slope, abu_err_mc, limit)

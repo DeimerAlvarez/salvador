@@ -18,6 +18,8 @@ FLAG_SIGMA = -5     # NEW: rejected by the sensitivity of the profile to the abu
 MISSING_SIGMA = 99.999      # profile error not available (no SNR, no synthetics around the fit)
 FLAG_Q = -6        # NEW (1.6.0): rejected by the quality of the fit (Q_MAX)
 MISSING_Q = 99.99  # fit-quality ratio not available (no SNR, isotopic ratios)
+FLAG_ISOR_LL = -7  # NEW (1.8.0): ISOR, lower limit: minor isotope not detected (fitting.isor_limit)
+FLAG_ISOR_UL = -8  # NEW (1.8.0): ISOR, upper limit: chi2 minimum at the ratio 1 (fitting.isor_limit)
 SATURATION_SLOPE = 0.35     # NEW: COG slope that separates the saturated lines in saturation_check
 # NEW (1.7.2): passes of the sigma-clipping of the line abundances (SCLIP). One pass: the median and
 # the MAD are already robust to the outliers, and each further pass computes the MAD without the tails
@@ -333,6 +335,21 @@ def extract_abu_isor(nelem, abu, abu_mc, nel, flag_abu, param_errors=None):
         return 999 if value == MISSING else int(np.floor(value + 0.5))
 
     return nlin, to_int(mean), to_int(final_sigma), flag_abu, to_int(sigma_params), to_int(sigma_int)
+
+
+def isor_star_limit(nelem, abu, nel, flag_abu, nlin, mean) -> tuple[str, float]:
+    """NEW (1.8.0): isotopic ratio of the species nel of a star: 'D' and the mean of the measured lines
+    (extract_abu_isor) if there are any; otherwise the largest lower limit of its lines ('LL',
+    FLAG_ISOR_LL), else their smallest upper limit ('UL', FLAG_ISOR_UL), else ('-', MISSING)."""
+    if nlin > 0:
+        return 'D', mean
+    sel = (np.asarray(nelem) == nel) & (np.asarray(abu) != MISSING)
+    abu, flag_abu = np.asarray(abu, dtype=float), np.asarray(flag_abu)
+    if np.any(sel & (flag_abu == FLAG_ISOR_LL)):
+        return 'LL', float(abu[sel & (flag_abu == FLAG_ISOR_LL)].max())
+    if np.any(sel & (flag_abu == FLAG_ISOR_UL)):
+        return 'UL', float(abu[sel & (flag_abu == FLAG_ISOR_UL)].min())
+    return '-', MISSING
 
 
 def _row(ID, code, nlin, abu, err, e_int, e_param, a_abs, e_xh, e_xh_int, e_xh_param) -> str:

@@ -121,6 +121,10 @@ ABU_INTERP = 'cog'          # NEW (1.7.1): interpolation in abundance of the syn
 NORM1_DELTA = 0.005         # continuum points of the synthetic for NORM = 1 (as norm1)
 NORM1_MIN_POINTS = 10       # fewer continuum points: norm1 does not normalize
 DER_SNR_NOISE = 1.482602 / np.sqrt(6.0)     # noise / median |2 f_i - f_(i-2) - f_(i+2)| (Gaussian noise)
+# NEW (1.8.0): sensitivity of an ISOR line to the minor isotope (isor_sensitivity, isor_limit)
+ISOR_NONE = 10000           # isotopic ratio of the synthetic without the minor isotope
+ISOR_REF = 4                # isotopic ratio of the reference synthetic
+ISOR_REJECTED = 99.99       # result of a rejected line (as line_analysis._rejected_result)
 MIN_DER_PIXELS = 10         # second differences needed by der_snr
 
 
@@ -146,6 +150,66 @@ def profile_sigma(dflux: np.ndarray, step: float, snr: float) -> float:
     if not (np.isfinite(snr) and snr > 0) or not np.isfinite(norm) or norm == 0:
         return MISSING_SIGMA
     return float((1.0 / snr) / norm)
+
+
+def isor_fraction(ratio):
+    """NEW (1.8.0): fraction of the minor isotope, 1 / (ratio + 1), for an isotopic ratio of ISOR
+    (lighter / heavier isotope, at least 1)."""
+    return 1.0 / (np.asarray(ratio, dtype=float) + 1.0)
+
+
+def isor_sensitivity(fity: np.ndarray, f_none: np.ndarray, f_ref: np.ndarray, snr: float, q: float = 1.0) -> tuple[float, float]:
+    """NEW (1.8.0): fraction of the minor isotope x = 1 / (ratio + 1) of an ISOR line and its error,
+    from the observed pixels of the chi2 region. The profile is linear in x (weak lines of the minor
+    isotope): F(x) = F_none + (x - x_none) D, with D = (F_ref - F_none) / (x_ref - x_none) from the
+    synthetics without the minor isotope (ISOR_NONE) and at the ratio ISOR_REF. Least squares:
+    x = x_none + sum((F_obs - F_none) D) / sum(D^2), and its error max(1, Q) / (SNR sqrt(sum(D^2))),
+    as profile_sigma, larger when the residuals of the best fit exceed the noise (Q > 1).
+
+    Args:
+        fity: Observed flux on the pixels of the chi2 region.
+        f_none, f_ref: The two synthetics on the same pixels.
+        snr: Signal-to-noise ratio near the line.
+        q: Fit-quality ratio of the best fit (fit_quality); MISSING_Q or nan: 1.
+
+    Returns:
+        (x, sigma_x), or (nan, nan) if the SNR is not available or the profile does not change.
+    """
+    x_none, x_ref = float(isor_fraction(ISOR_NONE)), float(isor_fraction(ISOR_REF))
+    f_none = np.asarray(f_none, dtype=float)
+    d = (np.asarray(f_ref, dtype=float) - f_none) / (x_ref - x_none)
+    norm2 = float(np.sum(d ** 2))
+    if not (np.isfinite(snr) and snr > 0) or not np.isfinite(norm2) or norm2 == 0:
+        return np.nan, np.nan
+    x = x_none + float(np.sum((np.asarray(fity, dtype=float) - f_none) * d)) / norm2
+    q = q if np.isfinite(q) and q != MISSING_Q else 1.0
+    return x, max(1.0, q) / (snr * np.sqrt(norm2))
+
+
+def isor_limit(ratio: float, x: float, sigma_x: float, nsig: float) -> tuple[str, float]:
+    """NEW (1.8.0): result of an ISOR line from the fraction of the minor isotope x and its error
+    (isor_sensitivity):
+      'LL'  the minor isotope is not detected (x < nsig sigma_x): the ratio is larger than
+            1 / (max(x, 0) + nsig sigma_x) - 1 (rounded down); a line whose limit is below 1 does not
+            constrain the ratio and is rejected (ISOR_REJECTED);
+      'UL'  detected, with the chi2 minimum at the lowest ratio (1), where the fit stops: the ratio is
+            smaller than 1 / (x - nsig sigma_x) - 1 (rounded up, at least 1);
+      'D'   detected: the ratio of the chi2 minimum.
+    Before, the ratio of the chi2 minimum was always given as a measurement: it followed the noise
+    when the lines of the minor isotope were below it, and was 1 when the observed line was stronger
+    than all the synthetics.
+
+    Returns:
+        (limit, value); ('D', ratio) with nsig = 0 (ISOR_NSIG) or without the sensitivity.
+    """
+    if nsig <= 0 or not (np.isfinite(x) and np.isfinite(sigma_x)):
+        return 'D', ratio
+    if x < nsig * sigma_x:
+        x_hi = max(x, 0.0) + nsig * sigma_x
+        return 'LL', (float(np.floor(1.0 / x_hi - 1.0)) if x_hi < 0.5 else ISOR_REJECTED)
+    if ratio <= 1:
+        return 'UL', float(max(1.0, np.ceil(1.0 / (x - nsig * sigma_x) - 1.0)))
+    return 'D', ratio
 
 
 def gaussian(x, aux):
@@ -740,6 +804,15 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     ### for ISOR, as sigma_fit.
     q_fit = fit_quality(fity, to_pixels(fitx, wl_syn2, fake), SNR) if type_abu != 'ISOR' else MISSING_Q
 
+    ### NEW (1.8.0): sensitivity of an ISOR line to the minor isotope (isor_sensitivity), from two more
+    ### K2 synthetics, without the minor isotope and at the ratio ISOR_REF; only for the final fit.
+    ### The fit quality Q of the best fit enlarges its error (Q is not used otherwise for ISOR).
+    isor_x = isor_ex = np.nan
+    if type_abu == 'ISOR' and do_best:
+        f_none, f_ref = (to_pixels(fitx, w, convolve_gauss2(w, f, int(param1['res'])))
+                         for w, f in (autok(param1, ISOR_NONE, window), autok(param1, ISOR_REF, window)))
+        isor_x, isor_ex = isor_sensitivity(fity, f_none, f_ref, SNR, fit_quality(fity, to_pixels(fitx, wl_syn2, fake), SNR))
+
     ### NEW (1.7.0): inputs of the Monte Carlo (abu_mc_line): the observed pixels of the chi2
     ### region(s) and the synthetics of the fit on them (before: the points of the synthetic spectrum
     ### in the first region only)
@@ -758,7 +831,7 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     "fit1": fit1, "fit2": fit2, "line": line, "abund": abu3_plot, "chi": chis_plot,
     "abu_fin": abu_fin, "elem": elem, "wv_left": wv_left, "wv_right": wv_right,
     "window": window, "type_norm": cfg.type_norm, "type_abu": type_abu, "sigma_fit": sigma_fit,
-    "q_fit": q_fit}
+    "q_fit": q_fit, "isor_x": isor_x, "isor_ex": isor_ex}
 
     if fit11 is not None:
         plot_data['fit1_new'] = fit11
