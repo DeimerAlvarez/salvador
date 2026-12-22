@@ -78,7 +78,7 @@ KEYWORDS = {
     'COG_SLOPE_MIN': ('cog_slope_min', float, None),    # minimum slope of the curve of growth (K2), when EWR_MAX is not given (optional)
     'SIGMA_FIT_MAX': ('sigma_fit_max', float, 0.20),    # largest error [dex] of the abundance from the noise of the profile (0 = not used)
     'Q_MAX':        ('q_max',          float, 5.0),     # NEW (1.6.0): largest fit-quality ratio rms(obs - best fit) x SNR (0 = not used)
-    'ISOR_NSIG':    ('isor_nsig',      float, 3.0),     # NEW (1.8.0): ISOR: detection of the minor isotope [sigma] for a measured ratio (0 = not used)
+    'ISOR_NSIG':    ('isor_nsig',      float, 2.0),     # NEW (1.8.0; default 3 before 1.9.0): ISOR: detection of the minor isotope [sigma] for a measured ratio (0 = not used)
     'EP_MIN':       ('ep_min',         float, 0.0),     # minimum excitation potential [eV]
     'EP_MAX':       ('ep_max',         float, 10.0),    # maximum excitation potential [eV]
     'VERBOSE':      ('verbose',        int,   0),       # 0 or 1
@@ -115,7 +115,7 @@ class Config:
     cog_slope_min: Optional[float] = None
     sigma_fit_max: float = 0.20
     q_max: float = 5.0
-    isor_nsig: float = 3.0
+    isor_nsig: float = 2.0
     ep_min: float = 0.0
     ep_max: float = 10.0
     verbose: int = 0

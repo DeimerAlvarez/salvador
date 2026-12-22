@@ -10,7 +10,8 @@ from .elements import abu_absolute, define_abu0
 from .k2_interface import autok, eqw_k2
 from .spectra_io import readsyn
 from .normalization import find_clipped_regions, norm1, norm2, norm3
-from .fitting import abu_determination, abu_mc_line, convolve_gauss, convolve_gauss2, isor_limit, mc_seed, new_res_est, template_shift
+from .fitting import (abu_determination, abu_mc_line, convolve_gauss, convolve_gauss2, isor_limit, isor_perturbed_fraction,
+                      isor_ratio_error, mc_seed, new_res_est, template_shift)
 from .rotation import analysis_rotat
 from .plotting import NullPlotter, PlotManager
 
@@ -180,11 +181,13 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
     observed line (from K2, or from the grid), first fit and plot. Then either the interactive menu
     (INTER = y) or, in automatic mode, new synthetics until the chi2 minimum is inside the grid.
     Returns a dictionary with the result (see abundance_result, rotation_result).
-    save_plot=False for the parameter-error reruns: no plot, no EW and no Monte Carlo."""
+    save_plot=False for the parameter-error reruns: no plot, no EW and no Monte Carlo. NEW (1.9.0): with
+    isor_ratio (parameter-error reruns of ISOR) only the fraction of the minor isotope, {'isor_x': x}."""
     window = cfg.window
 
     # edges for ABU2 inside kwargs
     save_plot = kwargs.pop('save_plot', True)
+    isor_ratio = kwargs.pop('isor_ratio', None)
     arg_extra = kwargs.copy()
 
     # param k2
@@ -298,6 +301,10 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             else:
                 print(f"Local RV correction of line {line} not applied: {rv.reason} "
                       f"(best shift {-rv.shift / pixel_step:+.2f} pixels, NPIX_RV = {cfg.n_pix_rv})\n")
+
+
+    if isor_ratio is not None:      # NEW (1.9.0)
+        return {'isor_x': isor_perturbed_fraction(wvl, flux, fit1, fit2, isor_ratio, param1, window)}
 
 
     ###  syn
@@ -458,7 +465,11 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             ew_k2, EP, loggf, slope = (eqw_k2(param1, abu_fin-abu0+delta, window) if save_plot else (99.99, 99.999, 99.999, 99.999))
         else:
             ew_k2, EP, loggf, slope = 99.99, 99.999, 99.999, 99.999
-        abu_err_mc = abu_mc_line(param_mc, snr, seed=mc_seed(param1)) if save_plot and ct_elem < 10 else 99.99
+        if tana == 'ISOR' and np.isfinite(plot_data.get('isor_ex', np.nan)):
+            # NEW (1.9.0): error of the ratio from that of the fraction (before: Monte Carlo, only the noise)
+            abu_err_mc = isor_ratio_error(plot_data['isor_x'], plot_data['isor_ex'])
+        else:
+            abu_err_mc = abu_mc_line(param_mc, snr, seed=mc_seed(param1)) if save_plot and ct_elem < 10 else 99.99
         return ew_k2, EP, loggf, slope, abu_err_mc
 
     def abundance_result(answer, ew_k2, EP, loggf, slope, abu_err_mc, limit='D'):
@@ -466,7 +477,10 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
         of an ISOR line: 'D' (measured), 'LL' or 'UL' (abu_fin is the limit, see classify_isor)."""
         return {"abu_fin": abu_fin, "answer": answer, "ew_k2": ew_k2, "snr": snr, "abu_err_mc": abu_err_mc, "abu0": abu0, "EP": EP, "loggf": loggf,
                 "slope": slope, "sigma_fit": plot_data.get('sigma_fit', 99.999) if plot_data else 99.999,
-                "q_fit": plot_data.get('q_fit', 99.99) if plot_data else 99.99, "limit": limit}
+                "q_fit": plot_data.get('q_fit', 99.99) if plot_data else 99.99, "limit": limit,
+                # NEW (1.9.0): fraction of the minor isotope, its error and the ratio of the best fit (ISOR)
+                **{key: plot_data.get(key, np.nan) if plot_data and answer == 'y' else np.nan
+                   for key in ('isor_x', 'isor_ex', 'isor_best')}}
 
     def classify_isor():
         """NEW (1.8.0): an ISOR line after the final fit is a measurement, a lower limit (minor isotope

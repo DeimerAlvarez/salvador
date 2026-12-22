@@ -43,7 +43,7 @@ ew_selection_flag          salvador/summary.py            Flag of a line from it
 extend_in_abundance        salvador/fitting.py            Synthetics at the abundances abu_new from the synthetics of the fit (abu, spectra).
 extract_abu                salvador/summary.py            [X/Fe] of the species nel and its errors, combined with those of Fe (s_stat_Fe, fe_errors);
 extract_abu_fe             salvador/summary.py            [Fe/H] from the Fe I (or Fe II) lines: mean, errors and the absolute abundance (params_XH).
-extract_abu_isor           salvador/summary.py            Isotopic ratio of the species nel: mean and errors, rounded to integers.
+extract_abu_isor           salvador/summary.py            Isotopic ratio of the species nel in grid mode (with K2: isor_star_ratio): mean and errors, rounded to integers.
 FailureCounter             salvador/cli.py                Lines in a row stopped by an error: the run stops at MAX_FAILURES (most likely a problem
 fe_diagnostic_plot         salvador/plotting.py           Fe I (and Fe II) abundances of a .fit file against wavelength, excitation potential and
 find_clipped_regions       salvador/normalization.py      Continuum regions cleaned of absorption features: in each region the pixels outside 5 sigma
@@ -66,12 +66,16 @@ is_line_in_grid            salvador/spectra_io.py         True if the wavelength
 isolate_pure_line          salvador/fitting.py            Part of a synthetic profile that belongs to the main line only: from the minimum, outwards
 isor_fraction              salvador/fitting.py            NEW (1.8.0): fraction of the minor isotope, 1 / (ratio + 1), for an isotopic ratio of ISOR
 isor_limit                 salvador/fitting.py            NEW (1.8.0): result of an ISOR line from the fraction of the minor isotope x and its error
-isor_sensitivity           salvador/fitting.py            NEW (1.8.0): fraction of the minor isotope x = 1 / (ratio + 1) of an ISOR line and its error,
-isor_star_limit            salvador/summary.py            NEW (1.8.0): isotopic ratio of the species nel of a star: 'D' and the mean of the measured lines
+isor_perturbed_fraction    salvador/fitting.py            NEW (1.9.0): fraction of the minor isotope of an ISOR line with other atmospheric parameters (param1), from
+isor_ratio_error           salvador/fitting.py            NEW (1.9.0): error of the isotopic ratio 1/x - 1 from the error of the fraction x (first order);
+isor_sensitivity           salvador/fitting.py            Fraction of the minor isotope x = 1 / (ratio + 1) of an ISOR line and its error. The profile is
+isor_star_ratio            salvador/summary.py            NEW (1.9.0): isotopic ratio of the species nel of a star from the fractions of the minor isotope x
+isor_template              salvador/fitting.py            NEW (1.9.0): change of the profile of an ISOR line for a unit change of the fraction of the minor
 k2_linelist                salvador/k2_interface.py       Linelist file to pass to K2 for the window [w1, w2] (A). The last 3 windows are kept.
 K2FormatError              salvador/k2_interface.py       The EW file of K2 (info_ew.txt) has no slope of the curve of growth: K2 is older than the
 label_width                salvador/plotting.py           Width [pt] of a tick label: digits DIGIT_EM wide, the point half of it.
 LazyConfig                 salvador/config.py             The settings of the run (a Config), read from input.salvador at the first use.
+line_errors                salvador/summary.py            NEW (1.9.0): error of each line for the species with one line: the Monte Carlo error or, for the
 linelist_fingerprint       salvador/k2_interface.py       linelist.xkur (its text) and the size and modification time of each file it lists; None if
 load_config                salvador/config.py             Read, convert and check the keywords of input.salvador. Stops with a clear message if a
 load_cw_regions            salvador/normalization.py      Reads the cw file: remove the duplciates and merge the overlapping regions

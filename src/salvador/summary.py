@@ -26,6 +26,9 @@ SATURATION_SLOPE = 0.35     # NEW: COG slope that separates the saturated lines 
 # removed by the previous one, so the cut narrows and removes good lines (before: up to 5 passes,
 # the astropy default; at SCLIP = 2 about 5 of 60 Gaussian lines instead of 3)
 SCLIP_PASSES = 1
+# NEW (1.9.0): error of the mean of the species with few lines (_clip_and_average)
+FEW_LINES = 3       # up to this number of lines, the scatter of the lines is not smaller than that of Fe I
+FE_LINES_MIN = 10   # smallest number of Fe I lines to use their scatter
 
 
 def reduced_ew(ew: float, line: float) -> float:
@@ -178,6 +181,16 @@ def _mean_valid(values: np.ndarray) -> float:
     return float(np.mean(values[ok])) if np.any(ok) else MISSING
 
 
+def line_errors(abu_mc, sigma_fit, q_fit) -> np.ndarray:
+    """NEW (1.9.0): error of each line for the species with one line: the Monte Carlo error or, for the
+    species with 10 or more lines in the linelist (no Monte Carlo, 99.99), the error from the noise of the
+    profile, sigma_fit max(1, Q). Before, when only one of these lines was kept, the error of the species was 99.99."""
+    abu_mc, sigma_fit, q_fit = (np.asarray(a, dtype=float) for a in (abu_mc, sigma_fit, q_fit))
+    q = np.where(np.isfinite(q_fit) & (q_fit != MISSING_Q), np.maximum(q_fit, 1.0), 1.0)
+    profile = np.isfinite(sigma_fit) & (sigma_fit != MISSING_SIGMA)
+    return np.where((abu_mc == MISSING) & profile, sigma_fit * q, abu_mc)
+
+
 def _quad(*terms: float) -> float:
     """Sum in quadrature; 99.99 if a term is not available."""
     if any(t == MISSING for t in terms):
@@ -190,15 +203,18 @@ def _diff(a: float, b: float) -> float:
     return MISSING if MISSING in (a, b) else a - b
 
 
-def _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors=None, select_flag=0, clip=True):
-    """Common core of extract_abu_fe, extract_abu and extract_abu_isor.
+def _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors=None, select_flag=0, clip=True, sd_ref=None):
+    """Common core of extract_abu_fe, extract_abu and extract_abu_isor (grid mode).
 
     Selects the valid lines of the species nel (abundance != 99.99 and flag select_flag), sigma-clips
     them if clip (median and MAD, SCLIP sigma, SCLIP_PASSES pass; only with 3 or more lines and a non-zero dispersion)
     and sets flag 1, in place, for the lines used. Returns None if there are no valid lines, otherwise a dict:
       n       number of lines used
       mean    mean of the (absolute) values of the lines used
-      stat    statistical error: the MC error for one line, std/sqrt(n) for more lines
+      stat    statistical error: the MC error for one line, std/sqrt(n) for more lines. NEW (1.9.0): with
+              2-FEW_LINES lines std is not smaller than sd_ref, the scatter of the Fe I lines of the star (with
+              two lines std/sqrt(n) is below half of the true error in 4 cases out of 10, and can be 0); without
+              sd_ref, stat is not smaller than the MC errors of the lines combined, sqrt(sum(MC^2))/n
       params  (sigma_T, sigma_g, sigma_v): mean parameter errors (signed) of the lines used, 99.99 if
               not available, or None if param_errors (the three arrays abu_pT, abu_pg, abu_pv) is not given
     select_flag = 1 and clip = False use the lines already selected (salvador-merge, flags kept).
@@ -228,18 +244,25 @@ def _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors=None, sele
 
     flag_abu[original_indices[clip_mask]] = 1       # lines used
     mean = np.mean(abu_elem[clip_mask])
-    stat = np.std(abu_elem[clip_mask], ddof=1) / np.sqrt(nlin)
+    std = np.std(abu_elem[clip_mask], ddof=1)
+    if nlin <= FEW_LINES and sd_ref is not None:
+        std = max(std, sd_ref)
+    stat = std / np.sqrt(nlin)
+    if nlin <= FEW_LINES and sd_ref is None:
+        mc = np.asarray(abu_mc, dtype=float)[mask][clip_mask]
+        if np.all(np.isfinite(mc) & (mc != MISSING)):
+            stat = max(stat, np.sqrt(np.sum(mc ** 2)) / nlin)
     params = tuple(_mean_valid(err[mask][clip_mask]) for err in param_errors) if param_errors is not None else None
     return {'n': nlin, 'mean': mean, 'stat': stat, 'params': params}
 
 
-def extract_abu_fe(nelem, abu, abu_mc, nel, flag_abu, abu_pT=None, abu_pg=None, abu_pv=None, select_flag=0, clip=True):
+def extract_abu_fe(nelem, abu, abu_mc, nel, flag_abu, abu_pT=None, abu_pg=None, abu_pv=None, select_flag=0, clip=True, sd_ref=None):
     """[Fe/H] from the Fe I (or Fe II) lines: mean, errors and the absolute abundance (params_XH).
     With the three parameter-error arrays: (nlin, [Fe/H], sigma_tot, sigma_stat, sigma_T, sigma_g,
     sigma_v, flags, sigma_params, params_XH); without: (nlin, [Fe/H], sigma_stat, flags, 99.99, params_XH)."""
     full_error_mode = all(err is not None for err in [abu_pT, abu_pg, abu_pv])
     res = _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, (abu_pT, abu_pg, abu_pv) if full_error_mode else None,
-                            select_flag, clip)
+                            select_flag, clip, sd_ref)
 
     abu_sol = abundance_link.get(strip_ion(get_element_symbol(nel, symbol_map))) if res is not None else None
     if res is None or np.isnan(res['mean'] - abu_sol):
@@ -261,14 +284,14 @@ def extract_abu_fe(nelem, abu, abu_mc, nel, flag_abu, abu_pT=None, abu_pg=None, 
         return nlin, mean, s1, flag_abu, 99.99, params_XH
 
 
-def extract_abu(nelem, abu, abu_mc, nel, feh, flag_abu, s_stat_Fe, param_errors=None, fe_errors=None, select_flag=0, clip=True):
+def extract_abu(nelem, abu, abu_mc, nel, feh, flag_abu, s_stat_Fe, param_errors=None, fe_errors=None, select_flag=0, clip=True, sd_ref=None):
     """[X/Fe] of the species nel and its errors, combined with those of Fe (s_stat_Fe, fe_errors);
     params_XH has the absolute abundance and the [X/H] errors. feh None ([Fe/H] not known, only in
     salvador-merge): [X/Fe] and its errors are 99.99, the absolute abundance and [X/H] errors are given.
     Returns (nlin, [X/Fe], sigma_tot, flags, sigma_params, sigma_int, params_XH), rounded to 0.01."""
     full_error_mode = param_errors is not None and fe_errors is not None
     res = _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors if full_error_mode else None,
-                            select_flag, clip)
+                            select_flag, clip, sd_ref)
 
     abu_sol = abundance_link.get(strip_ion(get_element_symbol(nel, symbol_map))) if res is not None else None
     if res is None or np.isnan(res['mean'] - abu_sol - (0.0 if feh is None else feh)):
@@ -312,7 +335,7 @@ def extract_abu(nelem, abu, abu_mc, nel, feh, flag_abu, s_stat_Fe, param_errors=
 
 
 def extract_abu_isor(nelem, abu, abu_mc, nel, flag_abu, param_errors=None):
-    """Isotopic ratio of the species nel: mean and errors, rounded to integers.
+    """Isotopic ratio of the species nel in grid mode (with K2: isor_star_ratio): mean and errors, rounded to integers.
     Returns (nlin, ratio, sigma_tot, flags, sigma_params, sigma_int); 999 marks missing errors."""
     full_error_mode = param_errors is not None
     res = _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors if full_error_mode else None)
@@ -337,19 +360,54 @@ def extract_abu_isor(nelem, abu, abu_mc, nel, flag_abu, param_errors=None):
     return nlin, to_int(mean), to_int(final_sigma), flag_abu, to_int(sigma_params), to_int(sigma_int)
 
 
-def isor_star_limit(nelem, abu, nel, flag_abu, nlin, mean) -> tuple[str, float]:
-    """NEW (1.8.0): isotopic ratio of the species nel of a star: 'D' and the mean of the measured lines
-    (extract_abu_isor) if there are any; otherwise the largest lower limit of its lines ('LL',
-    FLAG_ISOR_LL), else their smallest upper limit ('UL', FLAG_ISOR_UL), else ('-', MISSING)."""
-    if nlin > 0:
-        return 'D', mean
-    sel = (np.asarray(nelem) == nel) & (np.asarray(abu) != MISSING)
-    abu, flag_abu = np.asarray(abu, dtype=float), np.asarray(flag_abu)
-    if np.any(sel & (flag_abu == FLAG_ISOR_LL)):
-        return 'LL', float(abu[sel & (flag_abu == FLAG_ISOR_LL)].max())
-    if np.any(sel & (flag_abu == FLAG_ISOR_UL)):
-        return 'UL', float(abu[sel & (flag_abu == FLAG_ISOR_UL)].min())
-    return '-', MISSING
+def isor_star_ratio(nelem, x, ex, nel, nsig, x_errors=None) -> dict:
+    """NEW (1.9.0): isotopic ratio of the species nel of a star from the fractions of the minor isotope x
+    of ALL its ISOR lines, also those where it is not detected (fitting.isor_sensitivity). Before, the mean ratio
+    of the lines with a detection, which neglected the other lines of the star.
+
+    Weighted mean of x (weights 1/ex^2); its error, 1/sqrt(sum(1/ex^2)), is multiplied by sqrt(chi2/(n - 1))
+    when the lines differ by more than their errors. With x and its error s: ratio 1/x - 1 ('D') if x >= nsig s;
+    a lower limit 1/(max(x, 0) + nsig s) - 1 ('LL') otherwise; an upper limit 1/(x - nsig s) - 1 ('UL') if x > 0.5
+    (ratio below 1). '-' without lines, or with a lower limit below 1.
+
+    Args:
+        nelem, x, ex: Species code, fraction and its error of each line (x, ex not finite: line not used).
+        nsig: ISOR_NSIG.
+        x_errors: changes of x of each line with Teff, logg and vt (three arrays, signed), or None.
+
+    Returns:
+        dict: n, lim, ratio, e_tot, e_int, e_param (errors of the ratio, 999 if not available, also for a limit), x, ex (total error).
+    """
+    use = (np.asarray(nelem) == nel) & np.isfinite(x) & np.isfinite(ex)
+    out = {'n': int(np.count_nonzero(use)), 'lim': '-', 'ratio': MISSING, 'e_tot': 999, 'e_int': 999, 'e_param': 999, 'x': np.nan, 'ex': np.nan}
+    if out['n'] == 0:
+        return out
+    x, ex = np.asarray(x, dtype=float)[use], np.asarray(ex, dtype=float)[use]
+    w = ex ** -2.0
+    mean, s = float(np.sum(w * x) / np.sum(w)), float(np.sum(w) ** -0.5)
+    if x.size > 1:
+        s *= max(1.0, float(np.sqrt(np.sum(w * (x - mean) ** 2) / (x.size - 1))))
+    s_param = np.nan
+    if x_errors is not None:
+        changes = []
+        for change in x_errors:
+            change = np.asarray(change, dtype=float)[use]
+            ok = np.isfinite(change)
+            changes.append(float(np.sum((w * change)[ok]) / np.sum(w[ok])) if np.any(ok) else np.nan)
+        s_param = _quad(*changes)
+    # parameter errors requested but not available (K2 failed): total error not available, as for the abundances
+    total = s if x_errors is None else float(np.hypot(s, s_param))
+    out.update(x=mean, ex=total)
+    if mean < nsig * s or mean <= 0:
+        upper = max(mean, 0.0) + nsig * s
+        if 0 < upper < 0.5:
+            out.update(lim='LL', ratio=float(np.floor(1 / upper - 1)))
+    elif mean > 0.5:
+        out.update(lim='UL', ratio=float(max(1.0, np.ceil(1 / (mean - nsig * s) - 1))))
+    else:
+        out.update(lim='D', ratio=1 / mean - 1, e_tot=total / mean ** 2 if np.isfinite(total) else 999, e_int=s / mean ** 2,
+                   e_param=s_param / mean ** 2 if np.isfinite(s_param) else 999)
+    return out
 
 
 def _row(ID, code, nlin, abu, err, e_int, e_param, a_abs, e_xh, e_xh_int, e_xh_param) -> str:
@@ -395,6 +453,10 @@ def star_abundance_rows(ID, nelem, abu, abu_mc, flag_line, param_errors=None, fe
             fe_row = (nlin, feh, sigma, s1, s_param, params_XH['abu_abs'], params_XH['s_tot'], params_XH['s_int'], params_XH['s_params'])
         else:
             fe_errors = None
+    # NEW (1.9.0): scatter of the Fe I lines, for the error of the species with few lines
+    fe_used = (np.asarray(nelem) == 26.00) & (np.asarray(flag_line) == 1)
+    sd_fe = float(np.std(np.asarray(abu, dtype=float)[fe_used], ddof=1)) if np.count_nonzero(fe_used) >= FE_LINES_MIN else None
+
     if fe_row is not None:
         pass
     elif feh_model is not None:     # salvador without (usable) Fe I lines: the Fe of the model atmosphere
@@ -427,15 +489,15 @@ def star_abundance_rows(ID, nelem, abu, abu_mc, flag_line, param_errors=None, fe
         if nel == 26.01:
             if errors:
                 nlin, mean, sigma, s_int, *_, flag_line, s_param, params_XH = extract_abu_fe(
-                    nelem, abu, abu_mc, nel, flag_line, *param_errors, select_flag=select_flag, clip=clip)
+                    nelem, abu, abu_mc, nel, flag_line, *param_errors, select_flag=select_flag, clip=clip, sd_ref=sd_fe)
             else:
                 nlin, mean, sigma, flag_line, s_param, params_XH = extract_abu_fe(nelem, abu, abu_mc, nel, flag_line,
-                                                                                  select_flag=select_flag, clip=clip)
+                                                                                  select_flag=select_flag, clip=clip, sd_ref=sd_fe)
                 s_int = sigma
         else:
             nlin, mean, sigma, flag_line, s_param, s_int, params_XH = extract_abu(
                 nelem, abu, abu_mc, nel, feh, flag_line, s1, param_errors=param_errors if errors else None,
-                fe_errors=fe_errors, select_flag=select_flag, clip=clip)
+                fe_errors=fe_errors, select_flag=select_flag, clip=clip, sd_ref=sd_fe)
         rows.append(_row(ID, nel, nlin, mean, sigma, s_int, s_param, params_XH['abu_abs'], params_XH['s_tot'],
                          params_XH['s_int'], params_XH['s_params']))
     return rows, flag_line

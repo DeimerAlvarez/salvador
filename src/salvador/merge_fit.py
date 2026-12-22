@@ -34,7 +34,7 @@ from . import __version__
 from .config import EWR_MAX_DEFAULT, Config, cfg
 from .fit_files import ERR_COLS, FIT_COLS, fit_file_header, read_fit_rows, read_fit_table, replace_flag_column
 from .plotting import fe_diagnostic_plot
-from .summary import (describe_ew_selection, ew_selection_flag, species_rejected_by_fit_quality, star_abundance_rows,
+from .summary import (describe_ew_selection, ew_selection_flag, line_errors, species_rejected_by_fit_quality, star_abundance_rows,
                       use_saturated_species)
 
 ### solar references: choice of salvador-merge -> name (column of solar_abu.txt = choice + 1, the
@@ -52,11 +52,11 @@ FINAL_HEADER = ('#STAR\t\t= name of the spectrum \n'
                 '#N_LIN\t\t= number of lines used to compute the mean \n'
                 '#ABU\t\t= abundance in the format [Fe/H] or [X/Fe] \n'
                 '#ERROR\t\t= total error of ABU. Sum in quadrature of of E_INT + E_PARAM \n'
-                '#E_INT\t\t= internal error. Sigma / sqrt(N_LIN) or MC error \n'
+                '#E_INT\t\t= internal error. Sigma / sqrt(N_LIN), with Sigma at least that of Fe I for 2-3 lines, or MC error \n'
                 '#E_PARAM\t= atmospheric params error. Sum in quadrature of error due to Teff, logg, and vt \n'
                 '#A_ABS\t\t= absolute abundance \n'
                 '#E_X/H\t\t= total error of abundance in [X/H] format. Sum in quadrature of of E_X/H_INT + E_X/H_PARAM \n'
-                '#E_X/H_INT\t= internal error. Sigma / sqrt(N_LIN) or MC error \n'
+                '#E_X/H_INT\t= internal error. As E_INT \n'
                 '#E_X/H_PARAM\t= atmospheric params error. Sum in quadrature of error due to Teff, logg, and vt \n'
                 '#' + '-' * 110 + '\n'
                 '#STAR                            CODE  N_LIN    ABU  ERROR  E_INT  E_PARAM     A_ABS   E_XH E_XH_INT E_XH_PARAM\n')
@@ -280,6 +280,7 @@ def analyze_abundances(abu_file: str, settings: MergeSettings, external_feh: tup
         species_rejected_by_fit_quality(nelem, flag_line, label=ID)       # NEW (1.6.0)
 
     param_errors = tuple(df[c].to_numpy(dtype=float, copy=True) for c in COLS_ERR) if has_errors else None
+    abu_mc = line_errors(abu_mc, df['sigma_fit'], df['q_fit'])     # NEW (1.9.0)
     rows, flag_line = star_abundance_rows(ID, nelem, abu, abu_mc, flag_line, param_errors, feh_model=None,
                                           external_feh=external_feh, select_flag=0 if settings.recalc else 1,
                                           clip=settings.recalc)

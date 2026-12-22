@@ -1,5 +1,34 @@
 # Changelog
 
+## 1.9.0
+
+### Changed
+
+* ISOR, error of the fraction of the minor isotope x = 1/(ratio + 1) (`fitting.isor_sensitivity`): the largest
+  of the error from the noise of the pixels (the only one before) and the scatter of the fractions found by
+  moving the line profile of the minor isotope along the residuals of the best fit in the window, outside the
+  fit region. It includes the residuals correlated between pixels (blends, lines missing in the synthesis,
+  continuum). On the 33 stars of Spite et al. (2006) it is 2.8 times larger (median). x is measured from the
+  best fit instead of from the synthetic without the minor isotope.
+* ISOR, ratio of a star (`summary.isor_star_ratio`): from the weighted mean of x of all its lines, also those that
+  alone give a limit, with an error enlarged when the lines disagree. Before, the mean ratio of the lines
+  with a detection, or the largest lower limit. The minor isotope is detected when x >= ISOR_NSIG times its error.
+* `ISOR_NSIG`: default 2 (before 3, with the smaller errors).
+* `<star>_isor.fit`: new columns X and eX; eMC is now eISOR (from eX); the parameter errors are changes of x
+  (dX_Teff, dX_logg, dX_vt), also for the limits, with two K2 synthetics each. `abundance_final_isor.txt`: new
+  columns X and E_X. In grid mode the files and the mean ratio are as before.
+* Error of a species with two or three lines (`summary._clip_and_average`): the scatter of the lines is not
+  taken smaller than that of the Fe I lines of the star (with at least 10 of them); otherwise the error is not
+  smaller than the Monte Carlo errors combined. With two lines, sigma/sqrt(N) covers the true error in 50% of the
+  cases instead of 68%, and it can be 0.
+
+### Fixed
+
+* ISOR: the synthetics are interpolated linearly in x, to which the depth of the lines of the minor isotope is
+  proportional, and no longer in the ratio. With synthetics 10 apart, a ratio of 12 was measured as 13.
+* A species with 10 or more lines in the linelist and only one line kept had an error of 99.99 (no Monte Carlo
+  for these species): now the error from the noise of the profile, SIGFIT max(1, QFIT) (`summary.line_errors`).
+
 ## 1.8.0
 
 ### Added

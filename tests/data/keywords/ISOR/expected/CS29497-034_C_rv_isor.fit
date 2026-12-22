@@ -1,8 +1,10 @@
 #   FLAG =  1  (USED LINE)
 #   FLAG =  0  (REJ. SIGMA-CLIPPING)
-#   FLAG = -3  (REJ. ISOR)
+#   FLAG = -3  (REJ. ISOR, or a lower limit below 1)
 #   FLAG = -7  (LOWER LIMIT: minor isotope not detected; ISOR = limit)
 #   FLAG = -8  (UPPER LIMIT: chi2 minimum at the ratio 1; ISOR = limit)
 #---------------------------------------
-#SPECTRUM                           LINE   ELEM   ISOR  eMC  flag_line
-CS29497-034_C_rv                4230.300   6.00      5    0   1
+#   X = fraction of the minor isotope, 1/(ratio + 1), and its error (used for the ratio of the star, also when
+#       the line gives a limit); dX = its changes with the parameters; eISOR = eX / X^2; 99.9999 = not available
+#SPECTRUM                           LINE   ELEM   ISOR  eISOR        X       eX  flag_line
+CS29497-034_C_rv                4230.300   6.00      5      1   0.1859   0.0210   1

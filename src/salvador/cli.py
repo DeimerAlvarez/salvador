@@ -33,7 +33,7 @@ from .plotting import fe_diagnostic_plot
 from .rotation import check_rotat_settings
 from .spectra_io import cleaning_tmp_files, model_name_codes, read_spec, select_grid_synthetics
 from .summary import (FLAG_ISOR_LL, FLAG_ISOR_UL, FLAG_Q, FLAG_SIGMA, FLAG_SLOPE, SATURATION_SLOPE, describe_ew_selection,
-                      ew_selection_flag, extract_abu_isor, isor_star_limit, q_available, reduced_ew, saturation_check, sigma_available, slope_available,
+                      ew_selection_flag, extract_abu_isor, isor_star_ratio, line_errors, q_available, reduced_ew, saturation_check, sigma_available, slope_available,
                       species_rejected_by_fit_quality, star_abundance_rows, use_saturated_species)
 
 ###
@@ -211,7 +211,7 @@ def _analyse_line(task):
         sigma_fit = results.get('sigma_fit', 99.999)
         q_fit = results.get('q_fit', 99.99)
         rec.update(Abu=Abu, ew=ew, emc=emc, EP=EP, loggf=loggf, slope=slope, sigma_fit=sigma_fit, q_fit=q_fit,
-                   ewr=reduced_ew(ew, line))
+                   ewr=reduced_ew(ew, line), isor_x=results.get('isor_x', np.nan), isor_ex=results.get('isor_ex', np.nan))
 
         # NEW (1.4.0): selection by the strength of the line: EWR_MIN and EWR_MAX (EWR_MAX_DEFAULT
         # for the very strong lines when EWR_MAX is not given, flag -1), the sensitivity of the
@@ -242,7 +242,8 @@ def _analyse_line(task):
         if Abu != 99.99 and not (cfg.ep_min <= EP <= cfg.ep_max) and EP != 99.999 and not tana.startswith(('ROTAT', 'MOLEC', 'ABU2', 'ISOR')):
             rec['flag'] = -2
 
-        # NEW (1.8.0): ISOR limits (fitting.isor_limit): not used for the mean ratio, no parameter errors
+        # NEW (1.8.0): ISOR limits (fitting.isor_limit). CHANGED (1.9.0): their fraction of the minor isotope is
+        # used for the ratio of the star (summary.isor_star_ratio), with its parameter errors
         if tana == 'ISOR' and results.get('limit', 'D') != 'D':
             rec['flag'] = FLAG_ISOR_LL if results['limit'] == 'LL' else FLAG_ISOR_UL
 
@@ -263,6 +264,24 @@ def _analyse_line(task):
         # FIX: a line rejected in the interactive mode has the 3 error columns too (99.99), so all the
         # rows of the .fit file have the same columns (before, salvador-merge could not read them)
         rec['errors'] = (99.99, 99.99, 99.99)
+
+    elif T_err is not None and tana == 'ISOR' and cfg.grid == 'n':
+        # NEW (1.9.0): changes of the fraction of the minor isotope, also for the limits (nan: not available)
+        def fraction_change(label: str, teff_p: float, logg_p: float, vt_p: float, step: float) -> float:
+            if not np.isfinite(rec['isor_ex']) or step == 0:
+                return 0.0 if np.isfinite(rec['isor_ex']) else np.nan
+            param_p = {**param_kur3, 'teff': teff_p, 'logg': logg_p, 'vt': vt_p, 'delta': delta}
+            print(f'Fraction of the minor isotope with {label}')
+            try:
+                return measure_line(wave, flux, names_syn, wind_l, wind_r, elem, param_p, name_star, abu_syn, w1, w2, ct_elem, fixed_params,
+                                    **arg_extra, save_plot=False, isor_ratio=results['isor_best'])['isor_x'] - rec['isor_x']
+            except Exception as e:     # noqa: BLE001 -- only this error is lost, not the line
+                print(f'---\nThe fit with {label} stopped with an error ({type(e).__name__}: {e}): error not available\n')
+                return np.nan
+
+        rec['errors'] = (fraction_change(f'Teff + {T_err:.0f} K', int(teff + T_err), logg, vt, T_err),
+                         fraction_change(f'logg + {g_err:.2f}', teff, float(logg + g_err), vt, g_err),
+                         fraction_change(f'vt + {v_err:.2f}', teff, logg, float(vt + v_err), v_err))
 
     elif T_err is not None:
         # the reruns start from the final abundance: delta is its variation with respect to the
@@ -373,7 +392,8 @@ def write_line_result(rec, abu_file, abu_file_isor, flags, kept):
                         f"{sigma_txt:>6}  {q_txt:>5}  {EP:>6.3f}  {loggf:>6.3f}  {emc:>5.2f}\n")
         elif tana == 'ISOR':
             with open(abu_file_isor, 'a') as f:
-                f.write(f"{name_star:<30}  {line:>8.3f}  {nelem:>5.2f}  {_isor_txt(Abu, 5)}  {_isor_txt(emc, 3)}\n")
+                f.write(f"{name_star:<30}  {line:>8.3f}  {nelem:>5.2f}  {_isor_txt(Abu, 5)}  {_isor_txt(emc, 5)}")
+                f.write("\n" if cfg.grid == 'y' else f"  {_fraction_txt(rec['isor_x'])}  {_fraction_txt(rec['isor_ex'])}\n")   # 1.9.0
 
     elif ans in ['y', 'r'] and tana == 'ROTAT':
         # NEW: rotation results in their own file star_rot.fit (before, in star.fit, where the summary
@@ -406,8 +426,10 @@ def write_line_result(rec, abu_file, abu_file_isor, flags, kept):
         # FIX: only in the file where this line was written (before: also the last row of the other file)
         if tana != 'ISOR':
             add_errors_to_file(abu_file, new_headers, len(FIT_COLS), f"{delta_pT:>5.2f}", f"{delta_pg:>5.2f}", f"{delta_pv:>5.2f}")
-        else:
+        elif cfg.grid == 'y':
             add_errors_to_file(abu_file_isor, new_headers, 5, _isor_txt(delta_pT, 6), _isor_txt(delta_pg, 5), _isor_txt(delta_pv, 4))
+        else:       # NEW (1.9.0): changes of the fraction of the minor isotope (before: of the ratio)
+            add_errors_to_file(abu_file_isor, ["dX_Teff", "dX_logg", "  dX_vt"], 7, *(_fraction_txt(d) for d in rec['errors']))
 
 
 def stop_run(message: str | None = None) -> None:
@@ -451,6 +473,11 @@ def _isor_txt(value: float, width: int) -> str:
     """A value of the _isor.fit file: integer, or 99.99 (not measured). FIX: 99.99 was written with
     0 decimals, i.e. as 100, and a rejected line entered the mean isotopic ratio as 100."""
     return f"{'99.99':>{width}}" if value == 99.99 else f"{value:>{width}.0f}"
+
+
+def _fraction_txt(value: float) -> str:
+    """NEW (1.9.0): a fraction of the minor isotope of the _isor.fit file, 99.9999 if not available."""
+    return f"{value:>7.4f}" if np.isfinite(value) else '99.9999'
 
 
 def prepare_parallel_star(tasks):
@@ -517,11 +544,11 @@ def run() -> None:
         f.write('#N_LIN\t\t= number of lines used to compute the mean \n')
         f.write('#ABU\t\t= abundance in the format [Fe/H] or [X/Fe] \n')
         f.write('#ERROR\t\t= total error of ABU. Sum in quadrature of of E_INT + E_PARAM \n')
-        f.write('#E_INT\t\t= internal error. Sigma / sqrt(N_LIN) or MC error \n')
+        f.write('#E_INT\t\t= internal error. Sigma / sqrt(N_LIN), with Sigma at least that of Fe I for 2-3 lines, or MC error \n')
         f.write('#E_PARAM\t= atmospheric params error. Sum in quadrature of errors due to Teff, logg, and vt \n')
         f.write('#A_ABS\t\t= absolute abundance \n')
         f.write('#E_X/H\t\t= total error of abundance in [X/H] format. Sum in quadrature of of E_X/H_INT + E_X/H_PARAM \n')
-        f.write('#E_X/H_INT\t= internal error. Sigma / sqrt(N_LIN) or MC error \n')
+        f.write('#E_X/H_INT\t= internal error. As E_INT \n')
         f.write('#E_X/H_PARAM\t= atmospheric params error. Sum in quadrature of error due to Teff, logg, and vt \n')
         f.write('#' + '-'*110 + '\n')
         f.write('#STAR                            CODE  N_LIN    ABU  ERROR  E_INT  E_PARAM     A_ABS   E_XH E_XH_INT E_XH_PARAM\n')
@@ -533,12 +560,13 @@ def run() -> None:
         f.write('#N_LIN\t\t= number of lines used to compute the mean \n')
         f.write('#ISOR\t\t= isotopic ratio \n')
         f.write('#ERROR\t\t= total error of ISOR. Sum in quadrature of of E_INT + E_PARAM \n')
-        f.write('#E_INT\t\t= internal error. Sigma / sqrt(N_LIN) or MC error \n')
+        f.write('#E_INT\t\t= internal error (scatter of the residuals of the fit and between the lines) \n')
         f.write('#E_PARAM\t= atmospheric params error. Sum in quadrature of error due to Teff, logg, and vt \n')
-        f.write('#LIM\t\t= D (mean of the measured lines), LL (no measured line: the largest lower limit), \n')
-        f.write('#\t\t  UL (the smallest upper limit), - (no line) \n')
+        f.write('#LIM\t\t= D (measured), LL (lower limit: minor isotope not detected), UL (upper limit: ratio below 1), \n')
+        f.write('#\t\t  - (no line, or no constraint) \n')
+        f.write('#X, E_X\t\t= fraction of the minor isotope, 1/(ISOR + 1): weighted mean of all the lines, and its total error \n')
         f.write('#' + '-'*110 + '\n')
-        f.write('#STAR                            CODE  N_LIN   ISOR  ERROR  E_INT  E_PARAM  LIM\n')
+        f.write('#STAR                            CODE  N_LIN   ISOR  ERROR  E_INT  E_PARAM  LIM        X      E_X\n')
 
 
     ### logs of the parallel workers of a previous run
@@ -674,12 +702,17 @@ def run() -> None:
         with open(abu_file_isor,'w') as f:
             f.write('#   FLAG =  1  (USED LINE)\n')
             f.write('#   FLAG =  0  (REJ. SIGMA-CLIPPING)\n')
-            f.write('#   FLAG = -3  (REJ. ISOR)\n')
+            f.write('#   FLAG = -3  (REJ. ISOR, or a lower limit below 1)\n')
             # NEW (1.8.0): limits (ISOR_NSIG)
             f.write('#   FLAG = -7  (LOWER LIMIT: minor isotope not detected; ISOR = limit)\n')
             f.write('#   FLAG = -8  (UPPER LIMIT: chi2 minimum at the ratio 1; ISOR = limit)\n')
             f.write('#' + '-'*39 + '\n')
-            f.write('#SPECTRUM                           LINE   ELEM   ISOR  eMC\n')
+            if cfg.grid == 'y':
+                f.write('#SPECTRUM                           LINE   ELEM   ISOR    eMC\n')
+            else:       # NEW (1.9.0)
+                f.write('#   X = fraction of the minor isotope, 1/(ratio + 1), and its error (used for the ratio of the star, also when\n')
+                f.write('#       the line gives a limit); dX = its changes with the parameters; eISOR = eX / X^2; 99.9999 = not available\n')
+                f.write('#SPECTRUM                           LINE   ELEM   ISOR  eISOR        X       eX\n')
 
 
         ### SPEED: per-star quantities, computed once instead of for every line ---------------
@@ -712,7 +745,7 @@ def run() -> None:
         # ----------------------------------------------------------------------------------------
 
         col_names_err = ['abu_pT', 'abu_pg', 'abu_pv']
-        col_names_base_isor = ['ID', 'line', 'nelem', 'abu', 'abu_mc']
+        col_names_base_isor = ['ID', 'line', 'nelem', 'abu', 'abu_mc'] + ([] if cfg.grid == 'y' else ['x', 'ex'])
         col_names_base = list(FIT_COLS)
 
         ### star-level data used by analyse_line (inherited by the parallel workers)
@@ -813,6 +846,7 @@ def run() -> None:
             species_rejected_by_fit_quality(nelem, flag_line, label=name_star)        # NEW (1.6.0)
             print_saturation_check(name_star, nelem, abu, df['slope'].values, flag_line)  # NEW
             param_errors = (df['abu_pT'].values, df['abu_pg'].values, df['abu_pv'].values) if 'abu_pT' in df.columns else None
+            abu_mc = line_errors(abu_mc, df['sigma_fit'].values, df['q_fit'].values)       # NEW (1.9.0)
             # rows of [Fe/H] and [X/Fe] (same function as salvador-merge); without Fe I lines the
             # [M/H] of the model is used as [Fe/H]
             lines_to_write, flag_line = star_abundance_rows(ID, nelem, abu, abu_mc, flag_line, param_errors, feh_model=met)
@@ -880,26 +914,37 @@ def run() -> None:
             ID, nelem, abu, abu_mc, other_nelems, df = read_fit_file(count_header_cols(abu_file_isor), col_names_base_isor, col_names_err, abu_file_isor)   # FIX: column count from the file header
 
             lines_to_write = []
-            # --- Case with parameter errors ---
-            if 'abu_pT' in df.columns:
+            # --- NEW (1.9.0): with K2, from the fractions of the minor isotope of all the lines ---
+            if cfg.grid == 'n':
+                fractions = {c: np.where(df[c] > 99, np.nan, df[c]) for c in ('x', 'ex', 'abu_pT', 'abu_pg', 'abu_pv') if c in df.columns}
+                x_errors = [fractions[c] for c in ('abu_pT', 'abu_pg', 'abu_pv')] if 'abu_pT' in fractions else None
+                for nel in other_nelems:
+                    star = isor_star_ratio(nelem, fractions['x'], fractions['ex'], nel, cfg.isor_nsig, x_errors)
+                    flag_line_isor[(nelem == nel) & (flag_line_isor == 0) & np.isfinite(fractions['ex'])] = 1
+                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {star['n']:>5}  {_isor_txt(star['ratio'], 5)}  {star['e_tot']:>5.0f}  "
+                                          f"{star['e_int']:>5.0f}  {star['e_param']:>5.0f}  {star['lim']:>3}  "
+                                          + '  '.join(_fraction_txt(star[k]) for k in ('x', 'ex')))
+
+            # --- Grid mode, case with parameter errors ---
+            elif 'abu_pT' in df.columns:
                 abu_pT = df['abu_pT'].values
                 abu_pg = df['abu_pg'].values
                 abu_pv = df['abu_pv'].values
 
                 for nel in other_nelems:
                     nlin, mean, sigma, flag_line_isor, s_param, s_int = extract_abu_isor(nelem, abu, abu_mc, nel, flag_line_isor, param_errors=(abu_pT,abu_pg,abu_pv))
-                    lim, mean = isor_star_limit(nelem, abu, nel, flag_line_isor, nlin, mean)    # NEW (1.8.0)
+                    lim, mean = ('D', mean) if nlin > 0 else ('-', 99.99)
                     # FIX: append moved inside the loop (before, only the last species was written)
                     # FIX (1.8.0): a missing ratio as 99.99 (_isor_txt; before, written as 100)
-                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}  {lim:>3}")
+                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}  {lim:>3}  99.9999  99.9999")
 
             # --- Case without parameter errors ---
             else:
                 for nel in other_nelems:
                     nlin, mean, sigma, flag_line_isor, s_param, s_int = extract_abu_isor(nelem, abu, abu_mc, nel, flag_line_isor)
-                    lim, mean = isor_star_limit(nelem, abu, nel, flag_line_isor, nlin, mean)    # NEW (1.8.0)
+                    lim, mean = ('D', mean) if nlin > 0 else ('-', 99.99)
                     # FIX: append moved inside the loop (before, only the last species was written)
-                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}  {lim:>3}")
+                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}  {lim:>3}  99.9999  99.9999")
 
             # Write all the generated lines to the final file in ONE operation.
             with open('abundance_final_isor.txt', 'a+') as f:
