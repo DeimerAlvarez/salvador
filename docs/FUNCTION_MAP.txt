@@ -50,6 +50,8 @@ find_clipped_regions       salvador/normalization.py      Continuum regions clea
 fit_file_header            salvador/fit_files.py          Header of the .fit file: meaning of the flags, selection of the lines by their strength
 fit_quality                salvador/fitting.py            NEW (1.6.0): fit-quality ratio Q = rms(observed - best fit) * SNR on the pixels of the chi2
 format_axes                salvador/plotting.py           Style of an axis: ticks inside on all sides, minor ticks, thick frame.
+fit_window                 salvador/line_analysis.py      NEW (1.9.1): width [A] of the synthetic spectra of a line, centred on it: WINDOW, or more if needed to
+                                                          contain the fit regions and a margin on both sides.
 fwhm_empirica              salvador/fitting.py            Empirical FWHM and center of an absorption line, from the two points where a spline of the
 gaussian                   salvador/fitting.py            Gaussian profile on a continuum: aux = (height, center, width (sigma), offset).
 gaussian_cf                salvador/fitting.py            Gaussian profile on a continuum, with separate parameters (form required by curve_fit).

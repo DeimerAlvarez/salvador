@@ -252,6 +252,21 @@ def load_config(path='input.salvador'):
         sys.exit(f"Error: Q_MAX cannot be negative in {path} (found {cfg.q_max})")
     if cfg.isor_nsig < 0:
         sys.exit(f"Error: ISOR_NSIG cannot be negative in {path} (found {cfg.isor_nsig})")
+    # CHECK (1.9.1): before, these values were accepted: every line rejected or stopped with an error
+    for key, value, ok, rule in (('WINDOW', cfg.window, cfg.window > 0, 'must be positive'),
+                                 ('SCLIP', cfg.sclip, cfg.sclip > 0, 'must be positive'),
+                                 ('LIMIT_ABU', cfg.limit_abu, cfg.limit_abu >= 1, 'must be 1 or more'),
+                                 ('AUTO_RES', 100 * cfg.auto_res_limit, cfg.auto_res_limit >= 0, 'cannot be negative'),
+                                 ('NPIX_RV', cfg.n_pix_rv, cfg.n_pix_rv >= 0, 'cannot be negative'),
+                                 ('EP_MAX', cfg.ep_max, cfg.ep_max >= cfg.ep_min, f'cannot be smaller than EP_MIN ({cfg.ep_min:g})'),
+                                 ('ROT_MIN', cfg.rot_min, cfg.rot_min >= 0, 'cannot be negative'),
+                                 ('ROT_MAX', cfg.rot_max, cfg.rot_max >= cfg.rot_min, f'cannot be smaller than ROT_MIN ({cfg.rot_min:g})'),
+                                 ('ROT_ABU_SPAN', cfg.rot_abu_span, cfg.rot_abu_span >= 0, 'cannot be negative'),
+                                 ('ROT_NMC', cfg.rot_nmc, cfg.rot_nmc >= 0, 'cannot be negative')):
+        if not ok:
+            sys.exit(f"Error: {key} {rule} in {path} (found {value:g})")
+    if cfg.auto_res_limit > 0 and cfg.path_syn:
+        print(f'WARNING ({path}): AUTO_RES is not used with a grid of synthetic spectra (PATH_SYN): the resolution is that of the linelist')
     if cfg.ewr_max is not None and cfg.ewr_max <= cfg.ewr_min:
         sys.exit(f"Error: EWR_MAX ({cfg.ewr_max}) must be larger than EWR_MIN ({cfg.ewr_min}) in {path}")
     # CHECK: before, these values were accepted and every line stopped with an error (SOLAR_REF,

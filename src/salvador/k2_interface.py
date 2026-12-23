@@ -218,6 +218,10 @@ def _write_trimmed_linelist(w1, w2):
         rows.append(marker)
         width = _WL_WIDTH.get(marker)
         for src in files:
+            # FIX (1.9.1): a relative name refers to the folder of the run. Before, the parallel workers (NPROC > 1),
+            # which run in their own folders, did not find the file, and K2 computed the synthetic spectra
+            # without its lines (and salvador kept them in synth_out/)
+            src = src if os.path.isabs(src) else str(BASE_DIR / src)
             if width is None or not os.path.isfile(src) or os.path.getsize(src) == 0:
                 rows.append(src)            # left to K2 exactly as before
                 continue
@@ -482,7 +486,8 @@ def write_name_syn(met, alpha, teff, logg, vt, l1, l2, file_abu_var, type_abu, z
     for zcode in sorted(set(abundance) | set(gf)):
         if zcode in abundance:
             delta, key = abundance[zcode]
-            name_syn += f"_{symbol(zcode)}_abs{int(round(abs(np.round(delta, 2)) * 100)):03}" if key == 'ABS' else f"_{symbol(zcode)}_{_signed_code(delta)}"
+            # FIX (1.9.1): absm for A(X) < 0 (before, A(X) = -0.50 and 0.50 had the same name)
+            name_syn += f"_{symbol(zcode)}_abs{_signed_code(delta).removeprefix('p')}" if key == 'ABS' else f"_{symbol(zcode)}_{_signed_code(delta)}"
         if zcode in gf:
             name_syn += f"_{symbol(zcode)}_gf{_signed_code(gf[zcode])}"
 
@@ -615,6 +620,12 @@ def autok(param1, delta, window):
             inpk.write('OUTPUT 0\n')
             inpk.write('CHECKSYN 1\n')
 
+        # FIX (1.9.1): the files of this synthetic left in the folder by an interrupted run are deleted. Before, K2
+        # (CHECKSYN 1) found them and did not compute the synthetic, and the next run stopped with an error
+        if not source_file_path.exists() or read_synthetic(source_file_path, w1, w2)[2]:
+            for left in (source_file_path, *Path().glob(f'{name_syn[:-3]}_R*.syn')):
+                left.unlink(missing_ok=True)
+
         run_k2()    # SPEED: in-process call (was os.system('k2.py'))
 
         # 5. Move the file using pathlib's .rename() method, which is robust.
@@ -696,11 +707,14 @@ def eqw_k2(param1, delta, window):
     win = 50 if cfg.type_norm == 3 else window
     w1 = int(np.floor(line - (win/2)))
     w2 = int(np.ceil(line + (win/2)))
+    # FIX (1.9.1): the abundance-variation file of the star (its row for the element of the line, if any, is
+    # replaced by delta in K2). Before, always the file delta.tmp, which does not exist: the EW and the
+    # slope were those of a model without the variations of the star
     # SCRIVI INPUT.K2
     inpk = open('input.k2','w')
     inpk.write(first_key + str(teff) + sep + str(logg) + sep + \
         str(metal) + sep + str(alpha) + sep + str(vturb) + \
-        ' ' + k2_linelist(w1, w2) + ' ' + str(BASE_DIR / 'delta.tmp') + ' ' + sep + str(line) + \
+        ' ' + k2_linelist(w1, w2) + ' ' + str(param1['abu_var']) + ' ' + sep + str(line) + \
         sep + zcode  + sep + delta + '\n')
     inpk.write('VERBOSE 0\n')
 

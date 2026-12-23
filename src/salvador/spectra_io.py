@@ -1,6 +1,7 @@
 """Reading spectra: observed spectra, two-column synthetic spectra, grids of precomputed synthetics;
 cleaning of temporary files."""
 import re
+from collections.abc import Collection
 from functools import lru_cache
 from pathlib import Path
 import numpy as np
@@ -11,7 +12,8 @@ from PyAstronomy import pyasl
 
 from .config import cfg
 
-def cleaning_tmp_files(patterns: list[str], directory: str | Path = '.', newer_than: float | None = None) -> None:
+def cleaning_tmp_files(patterns: list[str], directory: str | Path = '.', newer_than: float | None = None,
+                       keep: Collection[str] = ()) -> None:
     """Delete the files of the directory matching the patterns (temporary files of a run).
 
     Args:
@@ -20,12 +22,14 @@ def cleaning_tmp_files(patterns: list[str], directory: str | Path = '.', newer_t
         newer_than: A time.time() value (e.g. the start of the run): only files created or modified
             after it (1 s tolerance) are deleted, so the user's own files with similar names
             (guess*, *_cl_*) are never touched. None deletes every match (behaviour before this option).
+        keep: Names of the files that are never deleted. FIX (1.9.1): the results of the run (before, those
+            of a star with a name like M22_cl_12 or guess1 were deleted at the end of the run).
     """
     search_path = Path(directory)
     for pattern in patterns:
         for filepath in search_path.glob(pattern):
             try:
-                if filepath.is_file() and (newer_than is None or filepath.stat().st_mtime >= newer_than - 1.0): # 1 s: coarse file-system clock
+                if filepath.name not in keep and filepath.is_file() and (newer_than is None or filepath.stat().st_mtime >= newer_than - 1.0): # 1 s: coarse file-system clock
                     filepath.unlink()
             except OSError as e:
                 print(f"Error deleting file {filepath.name}: {e}")
@@ -253,8 +257,28 @@ def _finite_pixels(wave: np.ndarray, flux: np.ndarray, name: str) -> tuple[np.nd
     return wave[good], flux[good]
 
 
+def _increasing_pixels(wave: np.ndarray | None, flux: np.ndarray | None, name: str) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """The spectrum in order of wavelength, with the mean flux for the pixels with the same wavelength.
+
+    FIX (1.9.1): before, with repeated wavelengths (few decimals in an ASCII file, merged orders) the
+    synthetics had NaN pixels and the lines were lost; with decreasing wavelengths the window of the
+    synthetic spectra was wrong.
+
+    Args:
+        wave: Wavelengths (None if the spectrum was not read).
+        flux: Fluxes.
+        name: Name of the spectrum, for the message.
+    """
+    if wave is None or np.all(np.diff(wave) > 0):
+        return wave, flux
+    unique, inverse, counts = np.unique(wave, return_inverse=True, return_counts=True)
+    print(f"Warning: the wavelengths of {name} are not increasing: sorted, "
+          f"{wave.size - unique.size} pixels with a repeated wavelength averaged")
+    return unique, np.bincount(inverse, weights=flux) / counts
+
+
 def read_spec(spec_file):
-    """Read an observed spectrum: FITS (wavelengths from CRVAL1, CDELT1 or CD1_1, CRPIX1) or ASCII
+    """Read an observed spectrum: FITS (wavelengths from CRVAL1, CD1_1 or CDELT1, CRPIX1) or ASCII
     (two columns). Returns (wavelength, flux), or (None, None) if the file cannot be read."""
     filepath = Path(spec_file)
 
@@ -270,14 +294,15 @@ def read_spec(spec_file):
                 flux = np.array(hdulist[0].data, dtype=np.float64).ravel() # .ravel() flattens the array
 
                 crval = header['CRVAL1']
-                cdelt = header.get('CDELT1', header.get('CD1_1', 1.0)) # Compatibility with CD1_1
+                # FIX (1.9.1): CD1_1 first: when both are present CDELT1 must be ignored (FITS standard)
+                cdelt = header.get('CD1_1', header.get('CDELT1', 1.0))
                 pix = header['CRPIX1']  # Reference Pixel
                 wave = crval - (cdelt * pix - cdelt) + np.arange(len(flux)) * cdelt
-                return _finite_pixels(wave, flux, filepath.name)
+                return _increasing_pixels(*_finite_pixels(wave, flux, filepath.name), filepath.name)
 
         else:
             wave, flux = np.genfromtxt(filepath, comments='#', usecols=(0, 1), dtype=float, unpack=True, autostrip=True)
-            return _finite_pixels(wave, flux, filepath.name)
+            return _increasing_pixels(*_finite_pixels(wave, flux, filepath.name), filepath.name)
 
     except KeyError as e:
         print(f"Error: Missing key in the header of FITS file {filepath.name}: {e}")

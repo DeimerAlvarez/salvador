@@ -47,6 +47,7 @@ curr_path = Path.cwd()  # working directory of the run (set by run())
 start_time = time.time()    # start of the run (set by run()): only newer temporary files are deleted
 MAX_FAILURES = 3    # the run stops after this number of lines in a row stopped by an error
 Q_WARN = 5.0        # NEW (1.6.0): a warning for the lines used with a fit-quality ratio Q above this
+OUTPUTS = set()     # names of the results of the run, never deleted with the temporary files (set by run())
 
 
 def analyse_line(task):
@@ -101,6 +102,8 @@ def _analyse_line(task):
         reason = f'element code {nelem:.2f} not in solar_abu.txt'
     elif tana == 'ROTAT' and cfg.grid == 'y':
         reason = 'ROTAT needs synthetics from K2: not available with PATH_SYN (grid mode)'
+    elif res <= 0:
+        reason = 'the resolution (fourth column of the linelist) must be a positive number'
     elif tana == 'ABU2' and not any(float(entry[1]) == line for entry in S['edges_abu2']):
         reason = 'ABU2 needs 9 columns (the second pair of edges)'
     else:
@@ -113,6 +116,13 @@ def _analyse_line(task):
     if cfg.type_norm == 2:
         mask = (S['w1_star'] >= line - 50) & (S['w1_star'] <= line + 50)
         w1, w2 = S['w1_star'][mask], S['w2_star'][mask]
+        # FIX (1.9.1): before, the line was measured on the spectrum as it was, not normalized (in the
+        # interactive mode the windows can be added)
+        if len(w1) < 2 and cfg.inter == 'n':
+            reason = f'NORM = 2 needs at least 2 continuum windows within 50 A of the line ({len(w1)} found)'
+            print(f'---\nLine {line:.3f} skipped: {reason}')
+            rec.update(skipped=True, reason=reason)
+            return rec
 
         mask = (wv >= line - 50) & (wv <= line + 50)
         wave, flux = wv, fl
@@ -164,6 +174,15 @@ def _analyse_line(task):
             arg_extra['abu_span'] = float(entry[-3])
             arg_extra['rot_min'] = float(entry[-2])
             arg_extra['rot_max'] = float(entry[-1])
+
+    # CHECK (1.9.1): a line in a gap of the spectrum is skipped (before, its synthetics were computed and
+    # the result was 99.99 with the flag -3, without the reason)
+    regions = [(wind_l, wind_r)] + ([(arg_extra['wind_l1'], arg_extra['wind_r1'])] if tana == 'ABU2' else [])
+    if not any(np.any((wave >= left) & (wave <= right)) for left, right in regions):
+        reason = f'no pixels of the spectrum in the fit region {wind_l:.3f}-{wind_r:.3f} A'
+        print(f'---\nLine {line:.3f} skipped: {reason}')
+        rec.update(skipped=True, reason=reason)
+        return rec
 
     # SYNTHETIC
     if cfg.grid == 'y':
@@ -309,8 +328,9 @@ def _analyse_line(task):
                     return 99.99
             print(message)
             try:
+                # FIX (1.9.1): res_fit = the resolution of the nominal fit (AUTO_RES), see measure_line
                 return measure_line(wave, flux, names_p, wind_l, wind_r, elem, param_p, name_star, abu_p, w1, w2, ct_elem,
-                                    fixed_params, **arg_extra, save_plot=False)['abu_fin']
+                                    fixed_params, **arg_extra, save_plot=False, res_fit=param_kur3['res'])['abu_fin']
             except Exception as e:     # noqa: BLE001 -- only this error is lost, not the line
                 print(f'---\nThe fit with {label} stopped with an error ({type(e).__name__}: {e}): error set to 99.99\n')
                 return 99.99
@@ -434,7 +454,7 @@ def write_line_result(rec, abu_file, abu_file_isor, flags, kept):
 
 def stop_run(message: str | None = None) -> None:
     """Stop the run (exit command 'e', or too many errors): temporary files are removed."""
-    cleaning_tmp_files(patterns_to_delete, directory=curr_path, newer_than=start_time)
+    cleaning_tmp_files(patterns_to_delete, directory=curr_path, newer_than=start_time, keep=OUTPUTS)
     cleanup_linelist_cut()
     if os.path.isdir(path_tmp):
         shutil.rmtree(path_tmp)
@@ -584,7 +604,9 @@ def run() -> None:
 
     ### SPEED: files that were re-read for every line are now read once
     with open(cfg.input_stars, "r") as f:
-        stars_rows = [row.strip().split() for row in f if not row.lstrip().startswith("#") and row.strip()]
+        # FIX (1.9.1): without the comments at the end of a row (before, counted as columns, so the parameter errors
+        # of the star were not computed)
+        stars_rows = [cols for cols in (row.split('#')[0].split() for row in f) if cols]
 
     # CHECK: a row with 11 or 12 columns silently had no parameter errors (they need 3 values)
     for _cols in stars_rows:
@@ -594,14 +616,27 @@ def run() -> None:
         elif len(_cols) not in (10, 13):
             print(f"WARNING ({cfg.input_stars}): star {_cols[0]} has {len(_cols)} columns (expected 10, or 13 with the errors)")
 
+    OUTPUTS.clear()
+    OUTPUTS.update(Path(ids).stem + end for ids in ID for end in ('.fit', '_isor.fit', '_rot.fit', '.pdf'))
+    # CHECK (1.9.1): before, silently
+    for name, times in Counter(Path(ids).stem for ids in ID).items():
+        if times > 1:
+            print(f"WARNING ({cfg.input_stars}): {times} spectra with the name {name}: {name}.fit and {name}.pdf will have "
+                  f"only the results of the last one")
+
     if cfg.grid == 'y':
         names_syn_all = np.genfromtxt(cfg.path_syn, comments='#', usecols=(0), dtype=None, encoding='utf-8', unpack=True)
 
     ###
-    for ids, rv, cw, teff, logg, met, alpha, vt, linelist_file, abu_var in zip(ID, RV, CONT_WIND, TEFF, LOGG, MET, ALPHA, VT, LINELIST, ABU_FILES):
+    for ids, rv, cw, teff, logg, met, alpha, vt, linelist_file, abu_var, star_row in zip(ID, RV, CONT_WIND, TEFF, LOGG, MET, ALPHA, VT, LINELIST, ABU_FILES,
+                                                                                         stars_rows):
         # CHECK: alpha is the K2 code of the alpha-enhancement (before: a crash in write_name_syn)
         if int(alpha) not in (1, 2, 3, 4, 5):
             print(f'Star {ids} skipped: alpha = {alpha} in {cfg.input_stars} must be 1-5 (K2 code of the alpha-enhancement)')
+            continue
+        # CHECK (1.9.1): before, the results were written over the spectrum
+        if os.path.abspath(ids) == os.path.abspath(Path(ids).stem + '.fit'):
+            print(f'Star {ids} skipped: the results would be written over the spectrum, in the same file: rename the spectrum (e.g. {Path(ids).stem}.txt)')
             continue
         if os.path.exists(path_tmp):
             shutil.rmtree(path_tmp)
@@ -637,7 +672,7 @@ def run() -> None:
         ### READING LINELIST
         try:
             LINES, NELEM, WV_L, WV_R, DELTA = np.genfromtxt(linelist_file, comments='#', usecols=(1,2,4,5,6), dtype='float', unpack=True)
-            RES = np.genfromtxt(linelist_file, comments='#', usecols=(3), dtype='int', unpack=True)
+            RES = np.genfromtxt(linelist_file, comments='#', usecols=(3), dtype='float', unpack=True)
             T_ABU = np.genfromtxt(linelist_file, comments='#', usecols=(0), dtype='str', unpack=True)
 
             LINES = np.atleast_1d(LINES)
@@ -645,7 +680,8 @@ def run() -> None:
             WV_L = np.atleast_1d(WV_L)
             WV_R = np.atleast_1d(WV_R)
             DELTA = np.atleast_1d(DELTA)
-            RES = np.atleast_1d(RES)
+            # FIX (1.9.1): 45000.0 was read as -1, and the run stopped
+            RES = np.array([int(r) if np.isfinite(r) else 0 for r in np.atleast_1d(RES)])
             T_ABU = np.atleast_1d(T_ABU)
 
             _, unique_indices = np.unique(LINES, return_index=True)
@@ -666,6 +702,9 @@ def run() -> None:
 
         except FileNotFoundError:
             print(f"Linelist {linelist_file} does not exist")
+            continue
+        except ValueError as e:     # CHECK (1.9.1): before, a linelist without lines stopped the run
+            print(f"Star {ids} skipped: linelist {linelist_file} without lines, or with a row that cannot be read ({e})")
             continue
 
         # NEW: ROTAT lines need the macroturbulence (ROT_VMAC): checked before any K2 call
@@ -716,16 +755,19 @@ def run() -> None:
 
 
         ### SPEED: per-star quantities, computed once instead of for every line ---------------
-        # errors on the atmospheric parameters (rows with exactly 13 columns)
+        # errors on the atmospheric parameters (rows with exactly 13 columns). FIX (1.9.1): of the row of the star
+        # (before, for a spectrum present in more rows, those of the last one)
         T_err, g_err, v_err = None, None, None
-        for entry in [cols for cols in stars_rows if cols[0] == ids and len(cols) == 13]:
-            T_err = int(float(entry[-3]))   # FIX: '50.0' was a crash
-            g_err = float(entry[-2])
-            v_err = float(entry[-1])
+        if len(star_row) == 13:
+            T_err = int(float(star_row[-3]))   # FIX: '50.0' was a crash
+            g_err = float(star_row[-2])
+            v_err = float(star_row[-1])
 
         # ABU2 edges: linelist rows with exactly 9 columns
         with open(linelist_file, "r") as f:
-            linelist_rows = [line_row.strip().split() for line_row in f if not line_row.lstrip().startswith("#") and line_row.strip()]
+            # FIX (1.9.1): without the comments at the end of a row (before, counted as columns: ABU2 lines
+            # skipped, options of the ROTAT lines ignored)
+            linelist_rows = [cols for cols in (line_row.split('#')[0].split() for line_row in f) if cols]
         # CHECK: columns of each row (7; 9 for ABU2 with the second pair of edges; 11 for ROTAT with options)
         for _cols in linelist_rows:
             _n, _key = len(_cols), _cols[0]
@@ -967,7 +1009,7 @@ def run() -> None:
         os.remove('abundance_final.txt')
 
     ### cleaning the unnecessary files from k2
-    cleaning_tmp_files(patterns_to_delete, directory=curr_path, newer_than=start_time)
+    cleaning_tmp_files(patterns_to_delete, directory=curr_path, newer_than=start_time, keep=OUTPUTS)
     cleanup_linelist_cut()
 
 

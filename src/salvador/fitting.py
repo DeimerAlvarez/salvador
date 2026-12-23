@@ -373,25 +373,30 @@ def template_shift(wave: np.ndarray, flux: np.ndarray, wave_t: np.ndarray, flux_
 def new_res_est(wvl, flux, line, resol, fit1, fit2, tana):
     """Measure the observed line between fit1 and fit2: FWHM, center and area, each the mean of a
     Gaussian fit and of the empirical profile. Returns (resolution = center/FWHM, FWHM, center,
-    area); the input resolution, line/resol, line and 0 if the measure fails (and for ABU2)."""
+    area). If the FWHM cannot be measured: resolution 0, line/resol, line and the area of the
+    empirical profile. FIX (1.9.1): before, the input resolution, as if it were measured, and the area
+    0, so that the first synthetics were always at lower abundances. For ABU2: 0, line/resol, line, 0."""
     if tana == 'ABU2':
-        return resol, line/resol, line, 0.0
+        return 0, line/resol, line, 0.0
 
     mask = (wvl > fit1) & (wvl < fit2)
     wvl_fit, flux_fit = wvl[mask], flux[mask]
 
-    new_res = resol
+    new_res = 0
     fwhm = line/resol
     mean = line
-    area = 0.0
+    area = max(trapezoid(1.0 - flux_fit, wvl_fit), 0.0) if len(wvl_fit) > 1 else 0.0
 
     if len(wvl_fit) == 0:
         return new_res, fwhm, mean, area
 
     # Parameters: [height (depth), center, width, offset (continuum)]
     initial_guess = [-0.2, line, line/resol, 1.0]
+    # FIX (1.9.1): the first guess of the width must be inside its limits also at low resolution. Before
+    # (limit of 1 A) the fit failed for line/resol > 1 A and AUTO_RES did nothing, without a message
+    width_max = max(1.0, 2.0 * line/resol)
     bounds = ([-2.0, line - 0.5, 0.001, 0.5],   # Lower limits (the absorption amplitude is negative)
-        [ 0.0, line + 0.5, 1.0, 1.5])           # Upper limits (the offset cannot be 100)
+        [ 0.0, line + 0.5, width_max, 1.5])     # Upper limits (the offset cannot be 100)
     try:
         optim, _ = curve_fit(gaussian_cf, wvl_fit, flux_fit, p0=initial_guess, bounds=bounds)
         if optim is not None and len(optim) == 4:
@@ -467,7 +472,8 @@ def convolve_gauss(wave_syn, list_syn, res, fwhm_obs, line, fit1, fit2, tana, an
     ## reading the spectra NOT broadened
     """Broaden the synthetic spectra to the resolution res (Gaussian instrumental profile). With
     AUTO_RES, at the first fit the resolution is re-estimated from the observed line, within the
-    allowed range. Returns (tuple of broadened spectra, resolution used)."""
+    allowed range. FIX (1.9.1): only if the FWHM of the observed line (fwhm_obs, nan otherwise) and that
+    of the synthetic line were measured. Returns (tuple of broadened spectra, resolution used)."""
     fl_syn_res = ()
     for index in range(len(list_syn)):
         bbb, fwhm_syn = pyasl.instrBroadGaussFast(wave_syn.value, list_syn[index].value, res, edgeHandling='firstlast', fullout=True, maxsig=5., equid=True)
@@ -479,9 +485,12 @@ def convolve_gauss(wave_syn, list_syn, res, fwhm_obs, line, fit1, fit2, tana, an
     if cfg.auto_res_limit > 0. and ans == init_ans:
         mask_syn = (wave_syn.value > fit1) & (wave_syn.value < fit2)
         wave_syn_nb, fl_syn_nb = isolate_pure_line(wave_syn.value[mask_syn], list_syn[0].value[mask_syn])
-        _, fwhm_syn_pure, _, _ = new_res_est(wave_syn_nb, fl_syn_nb, line, res, fit1, fit2, tana)
+        measured, fwhm_syn_pure, _, _ = new_res_est(wave_syn_nb, fl_syn_nb, line, res, fit1, fit2, tana)
+        measured = bool(measured) and np.isfinite(fwhm_obs)
+        if not measured and tana != 'ABU2':
+            print(f"AUTO_RES: the width of line {line:.3f} could not be measured. Kept res = {res}")
 
-        if fwhm_obs > fwhm_syn_pure:
+        if measured and fwhm_obs > fwhm_syn_pure:
             fwhm_instr_needed = np.sqrt(fwhm_obs**2 - fwhm_syn_pure**2)
 
             r_estimated = line / fwhm_instr_needed

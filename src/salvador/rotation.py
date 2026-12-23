@@ -339,7 +339,8 @@ def analysis_rotat(nelem, alpha, met, delta, elem, wvl, flux, line, window, para
     resolution_limit = float(kwargs.get('ul_fwhm', cfg.rot_ul_fwhm)) * fwhm_instr
     if best_rot_fine >= rotations[-1] and rotations[-1] > rotations[0]:
         limit, rot_value = 'LL', best_rot_fine
-    elif best_rot_fine < err_total or best_rot_fine < resolution_limit or (best_rot_fine <= rotations[0] and rotations[0] == 0):
+    # FIX (1.9.1): an upper limit also at ROT_MIN > 0, where the minimum may be at a lower v sin i (before, a measurement)
+    elif best_rot_fine < err_total or best_rot_fine < resolution_limit or (best_rot_fine <= rotations[0] and (rotations[0] == 0 or rotations.size > 1)):
         limit, rot_value = 'UL', max(best_rot_fine + err_total, resolution_limit)
     else:
         limit, rot_value = 'D', best_rot_fine
@@ -350,6 +351,10 @@ def analysis_rotat(nelem, alpha, met, delta, elem, wvl, flux, line, window, para
         print(f'WARNING: line {line:.3f}: v sin i = {best_rot_fine:.0f} km/s is larger than the half-width of the fit '
               f'region ({half_width:.0f} km/s): the broadened line is not all inside {fit1}-{fit2}; widen the edges '
               f'(fifth and sixth columns of the linelist)')
+    # CHECK (1.9.1)
+    if len(abundances) > 1 and not abundances[0] < best_abu_fine < abundances[-1]:
+        print(f'WARNING: line {line:.3f}: the abundance of the best fit ({best_abu_fine:.2f}) is at the edge of the range explored '
+              f'({abundances[0]:.2f}-{abundances[-1]:.2f}): increase ROT_ABU_SPAN, or change the initial abundance')
     if best_rot_fine == 0:
         print(f'Note: line {line:.3f}: best fit at v sin i = 0. If this happens for most of the lines of a star, the '
               f'synthetic spectra may already be broader than the observed lines: check the resolution of the linelist '

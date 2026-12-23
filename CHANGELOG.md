@@ -1,5 +1,53 @@
 # Changelog
 
+## 1.9.1
+
+Fixes found by reading the whole code and testing it on wrong or unusual input (`tests/test_fixes_1_9_1.py`).
+
+### Fixed: results
+
+* `AUTO_RES` did nothing, without a message, when line/R > 1 A (R = 3000; R = 7000 above 7000 A, or above 5600 A
+  with an input R 20% too low): the first guess of the width was outside the limits of the fit. The limit is now
+  the larger of 1 A and 2 line/R. When the width cannot be measured, a message says that the input value is kept.
+* `AUTO_RES`: the errors due to Teff, logg and vt are computed with the resolution found for the line. Before, it was
+  estimated again in each of these fits, and its change hid a part of the error.
+* The equivalent width (EW, EWR, COG slope) did not include the abundance variations of the star (its file in
+  `lista.stars`): they are now the same as in the synthetic spectra. The abundances from the fit do not change; the
+  selection of the lines by EWR and SLOPE can.
+* `linelist.xkur` with relative names and `NPROC` > 1: the parallel processes did not find the linelists, and the
+  synthetic spectra had no lines. **Delete `synth_out/` if you used relative names in parallel.**
+* `NORM = 2`: after the sigma clipping of the continuum windows, the groups of 1 or 2 pixels are not used (unless
+  the window has no larger group). They could move the continuum at the line by several per cent.
+* `NORM = 2` with fewer than 2 continuum windows within 50 A of the line, or with a file that cannot be read: the
+  line was measured on the spectrum without normalization. In automatic mode it is now skipped, with the reason.
+* Window of the synthetic spectra (`line_analysis.fit_window`): with asymmetric edges, one of them could be outside
+  the synthetics. The margin is now at least 3 sigma of the instrumental profile (it was always 1 A).
+* The search of the abundance reaches `LIMIT_ABU` on both sides, also when the first synthetics are on the wrong side.
+* ROTAT: with `ROT_MIN` > 0, a best fit at `ROT_MIN` is an upper limit; a warning when the abundance is at the edge of
+  `ROT_ABU_SPAN`.
+* Names of the synthetics: `ABS` abundances of opposite sign (0.50 and -0.50) had the same name.
+* `salvador-merge --flags recalc` rejected the MOLEC and ABU2 lines by their fit quality, which salvador does not do.
+
+### Fixed: files
+
+* A spectrum named `<star>.fit` was overwritten by the results. The star is now skipped, with a message.
+* The results of a star with `_cl_` in its name (or starting with `guess`) were deleted at the end of the run.
+* The star `00123` was written as `123` in `abundance_final.txt`.
+* Spectra with repeated or decreasing wavelengths: sorted, and the repeated pixels averaged, with a warning.
+* FITS spectra with both `CD1_1` and `CDELT1`: `CD1_1` is used.
+* Comments at the end of a row of `lista.stars` and of the linelist were counted as columns (no parameter errors, ABU2
+  lines skipped); a comment in the file of the continuum windows stopped the run.
+* A linelist without lines, or a resolution written as 18000.0, stopped the run.
+* After a run interrupted while K2 was writing a synthetic spectrum, the next run stopped with an error: the files left in
+  the folder are now deleted and the spectrum is computed again.
+* A spectrum in two rows of `lista.stars`: each row has its own parameter errors, and there is a warning.
+
+### Added
+
+* Checks of the values of WINDOW, SCLIP, LIMIT_ABU, AUTO_RES, NPIX_RV, EP_MIN, EP_MAX, ROT_MIN, ROT_MAX, ROT_ABU_SPAN and
+  ROT_NMC, and a warning for `AUTO_RES` with `PATH_SYN` (not used).
+* A line in a gap of the spectrum is skipped with a message (before, 99.99 without the reason).
+
 ## 1.9.0
 
 ### Changed

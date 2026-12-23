@@ -9,6 +9,9 @@ from astropy.stats import sigma_clip
 from .config import ksize, plt
 
 
+MIN_ISLAND = 3      # pixels: smallest group of continuum pixels used by NORM = 2 (find_clipped_regions)
+
+
 def norm1(wvl_obs, fl_obs, wvl_syn, fl_syn, continuum_delta=0.005):
     """Re-scale the observed spectrum using the sythetic one."""
 
@@ -46,13 +49,17 @@ def load_cw_regions(file_path):
     """Reads the cw file: remove the duplciates and merge the overlapping regions"""
     # --- 1. Read the file with pandas ---
     try:
-        df = pd.read_csv(file_path, header=None, sep=r'\s+', names=['lambda1', 'lambda2'])
+        # FIX (1.9.1): comments (#) allowed, as in the other input files (before, they stopped the run)
+        df = pd.read_csv(file_path, header=None, sep=r'\s+', names=['lambda1', 'lambda2'], usecols=[0, 1], comment='#', dtype=float)
 
     except FileNotFoundError:
         print(f"Error: file not found {file_path}")
         return np.array([]), np.array([])
     except pd.errors.EmptyDataError:
         print(f"Error: file {file_path} empty.")
+        return np.array([]), np.array([])
+    except ValueError as e:
+        print(f"Error: continuum windows not read from {file_path} (two columns, in A, are needed): {e}")
         return np.array([]), np.array([])
 
 
@@ -93,7 +100,10 @@ def load_cw_regions(file_path):
 def find_clipped_regions(wv_left_raw, wv_right_raw, wvl, fl):
     """Continuum regions cleaned of absorption features: in each region the pixels outside 5 sigma
     (median, MAD) are removed and the groups of consecutive valid pixels ("islands") become the new
-    regions. Returns the arrays of their left and right edges."""
+    regions. FIX (1.9.1): the islands with fewer than MIN_ISLAND pixels are not used if the region has a larger
+    one (otherwise its largest is used): the mean flux of 1-2 pixels next to an absorption line, or
+    between two rejected pixels, made the cubic interpolation of the continuum oscillate.
+    Returns the arrays of their left and right edges."""
     wv_left_new = []
     wv_right_new = []
 
@@ -117,6 +127,10 @@ def find_clipped_regions(wv_left_raw, wv_right_raw, wvl, fl):
 
         start_indices = np.where(diffs == 1)[0]
         end_indices = np.where(diffs == -1)[0] - 1
+
+        size = end_indices - start_indices + 1
+        keep = size >= min(MIN_ISLAND, size.max())
+        start_indices, end_indices = start_indices[keep], end_indices[keep]
 
         new_starts_lambda = wv_tmp[start_indices]
         new_ends_lambda = wv_tmp[end_indices]

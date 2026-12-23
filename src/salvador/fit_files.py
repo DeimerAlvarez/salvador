@@ -180,7 +180,7 @@ def read_fit_file(total_cols_in_file, col_names_base, col_names_err, fit_file):
         else:
             all_col_names = col_names_base
 
-        df = pd.read_csv(fit_file, sep=r"\s+", comment='#', header=None, names=all_col_names)
+        df = pd.read_csv(fit_file, sep=r"\s+", comment='#', header=None, names=all_col_names, dtype={'ID': str})   # FIX (1.9.1): 00123 was read as 123
 
         if df.empty:
             print(f"File '{fit_file}' is empty. Skipping.")

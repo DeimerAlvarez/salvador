@@ -34,7 +34,7 @@ from . import __version__
 from .config import EWR_MAX_DEFAULT, Config, cfg
 from .fit_files import ERR_COLS, FIT_COLS, fit_file_header, read_fit_rows, read_fit_table, replace_flag_column
 from .plotting import fe_diagnostic_plot
-from .summary import (describe_ew_selection, ew_selection_flag, line_errors, species_rejected_by_fit_quality, star_abundance_rows,
+from .summary import (FLAG_Q, FLAG_SIGMA, describe_ew_selection, ew_selection_flag, line_errors, species_rejected_by_fit_quality, star_abundance_rows,
                       use_saturated_species)
 
 ### solar references: choice of salvador-merge -> name (column of solar_abu.txt = choice + 1, the
@@ -269,7 +269,10 @@ def analyze_abundances(abu_file: str, settings: MergeSettings, external_feh: tup
         has_abu = abu != 99.99
         # NEW (1.4.0): the same selection as salvador (summary.ew_selection_flag): reduced EW and
         # COG slope (-4), or reduced EW only with --ewr; lines without EW (99.99) are not judged
-        for i in np.where(has_abu)[0]:
+        # FIX (1.9.1): MOLEC and ABU2 lines (no EW and EP from K2) are not judged, as in salvador (before, they were
+        # rejected by Q and by the error due to the noise), unless salvador did it (a line whose EW failed)
+        not_judged = (df['ew'] == 99.99) & (EP == 99.999) & ~df['flag'].isin((FLAG_Q, FLAG_SIGMA))
+        for i in np.where(has_abu & ~not_judged)[0]:
             flag_line[i] = ew_selection_flag(df['ew'].iat[i], df['line'].iat[i], df['slope'].iat[i],
                                              settings.ewr_min, settings.ewr_max, settings.slope_min,
                                              df['sigma_fit'].iat[i], settings.sigma_max,

@@ -23,6 +23,24 @@ def _rejected_result():
     return {"abu_fin": 99.99, "answer": 'y', "ew_k2": 99.99, "snr": 0, "abu_err_mc": 99.99, "abu0": 99.99, "EP": 99.999, "loggf": 99.999,
             "slope": 99.999}
 
+def fit_window(line: float, resol: float, regions: list[tuple[float, float]], window: int) -> int:
+    """Width [A] of the synthetic spectra of a line, centred on it: WINDOW, or more if needed to contain
+    the fit regions and a margin on both sides: 1 A, or 3 sigma of the instrumental profile if larger
+    because the lines at that distance enter the pixels at the edges.
+    FIX (1.9.1): before, WINDOW was compared with the width of the region + 2 A, so an edge farther from
+    the line than the other could be outside the synthetics, and the margin was always 1 A.
+
+    Args:
+        line: Wavelength of the line [A].
+        resol: Resolution of the linelist.
+        regions: Fit regions (left, right) [A]; two for ABU2.
+        window: WINDOW of input.salvador [A].
+    """
+    half = max(max(line - left, right - line) for left, right in regions)
+    margin = max(1.0, 3 * line / resol / 2.355)
+    return max(window, int(np.ceil(2 * (half + margin) - 1e-6)))
+
+
 def _at_grid_edge(abu_fin: float, abu, chi, tana: str) -> bool:
     """True if the chi2 minimum is at the first or the last abundance of the grid of synthetic
     spectra (PATH_SYN), where the real minimum may be outside the grid.
@@ -182,12 +200,15 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
     (INTER = y) or, in automatic mode, new synthetics until the chi2 minimum is inside the grid.
     Returns a dictionary with the result (see abundance_result, rotation_result).
     save_plot=False for the parameter-error reruns: no plot, no EW and no Monte Carlo. NEW (1.9.0): with
-    isor_ratio (parameter-error reruns of ISOR) only the fraction of the minor isotope, {'isor_x': x}."""
+    isor_ratio (parameter-error reruns of ISOR) only the fraction of the minor isotope, {'isor_x': x}.
+    FIX (1.9.1): with res_fit (the other parameter-error reruns) the synthetics have this resolution and
+    AUTO_RES is not used."""
     window = cfg.window
 
     # edges for ABU2 inside kwargs
     save_plot = kwargs.pop('save_plot', True)
     isor_ratio = kwargs.pop('isor_ratio', None)
+    res_fit = kwargs.pop('res_fit', None)
     arg_extra = kwargs.copy()
 
     # param k2
@@ -206,14 +227,8 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
     save_flag = 'y' if save_plot else 'n'
 
     # re-defining window
-    if tana == 'ABU2':
-        wind_tmp = int(np.ceil((kwargs.get('wind_r1')+1) - (fit1 - 1)))
-        if wind_tmp > window:
-            window = wind_tmp
-    else:
-        wind_tmp = int(np.ceil((fit2 + 1) - (fit1 - 1)))
-        if wind_tmp > window:
-            window = wind_tmp
+    regions = [(fit1, fit2)] + ([(kwargs['wind_l1'], kwargs['wind_r1'])] if tana == 'ABU2' else [])
+    window = fit_window(line, resol, regions, window)
 
     # defining abu0
     abu0 = define_abu0(int(nelem), alpha, met, delta, elem)
@@ -399,7 +414,10 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
         fl_syn_nb = [flux_array * u.count for flux_array in fl_syn_tmp]
 
         ### broadening the original spectra to the given resolution
-        fl_syn_br, res_obs = convolve_gauss(wl_syn, fl_syn_nb, resol, fwhm_obs, line, fit1, fit2, tana, init_ans)
+        # FIX (1.9.1): no AUTO_RES in the parameter-error reruns (res_fit): before, the resolution was estimated
+        # again in each of them, and its changes were included in the errors
+        fl_syn_br, res_obs = convolve_gauss(wl_syn, fl_syn_nb, res_fit or resol, fwhm_obs if newr else np.nan, line, fit1, fit2, tana,
+                                            init_ans if res_fit is None else 'n')
 
         resol = res_obs
         param1['res'] = resol
@@ -739,7 +757,12 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             skip_loop = True
 
 
-        while iterations < cfg.limit_iter and not skip_loop:
+        # FIX (1.9.1): the abundances up to LIMIT_ABU from the initial one, on both sides. Before, a number of
+        # steps (limit_iter, still used for ISOR): a search started on the wrong side of the initial
+        # abundance stopped 1.2 dex before the limit
+        limit_iter = cfg.limit_iter if tana == 'ISOR' else 10 * cfg.limit_abu       # (never reached by a search on one side)
+
+        while iterations < limit_iter and not skip_loop:
             direction_to_shift = None
             if chi[-1] <= chi[-2]:
                 direction_to_shift = 'up'
@@ -752,6 +775,9 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             # ISOR: the ratio 1 reached, as the check above
             if _isor_at_lower_bound(direction_to_shift, abu, tana):
                 skip_loop = True
+                break
+            if tana != 'ISOR' and (delta_arr[-1] if direction_to_shift == 'up' else -delta_arr[0]) > (
+                    cfg.limit_abu + (delta if direction_to_shift == 'up' else -delta) - 0.1):
                 break
 
             abu, delta_arr, fl_syn_br, wl_syn = _update_grid_step(direction_to_shift, abu, delta_arr, fl_syn_br, param1, window, resol, tana)

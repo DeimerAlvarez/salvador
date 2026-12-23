@@ -12,7 +12,8 @@ pixels, interpolation in abundance on the curve of growth): ABU2, A(Fe) and A(Mg
 and d_vt change by 0.01-0.02 dex; MOLEC, sigma_fit +0.001 and Q -0.01. The synthetics of the new
 abundances were computed with K2 and added to the cache of ABU2 (Mg: the model and the models with
 Teff + 100 K and vt + 0.1 km/s, as for 1.7.0), so no synthetic is interpolated any more; logg + 0.10
-is still missing (d_logg 99.99)."""
+is still missing (d_logg 99.99). 1.9.1, ABU2: the parameter errors at the resolution found by AUTO_RES
+for the line (R = 32400; before, estimated again with vt + 0.1 km/s, 30900): d_vt of the Fe line -0.08."""
 import pytest
 
 from conftest import KEYWORDS, prepare_case, run_salvador
