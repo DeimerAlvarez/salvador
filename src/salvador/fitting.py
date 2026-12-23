@@ -387,7 +387,10 @@ def new_res_est(wvl, flux, line, resol, fit1, fit2, tana):
     mean = line
     area = max(trapezoid(1.0 - flux_fit, wvl_fit), 0.0) if len(wvl_fit) > 1 else 0.0
 
-    if len(wvl_fit) == 0:
+    # FIX (1.9.2): at least 4 pixels for the 4 parameters of the Gaussian and for the cubic spline of
+    # fwhm_empirica. Before, with the older scipy versions (those for Python 3.10 and 3.11) the spline stopped
+    # with an error that is not caught below, and the line was skipped
+    if len(wvl_fit) < 4:
         return new_res, fwhm, mean, area
 
     # Parameters: [height (depth), center, width, offset (continuum)]

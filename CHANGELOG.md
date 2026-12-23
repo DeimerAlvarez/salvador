@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.9.2
+
+* Fixed: with the SciPy versions for Python 3.10 and 3.11, a line with fewer than 4 pixels in the region of the fit stopped
+  with an error and was skipped. The width of such a line is now not measured, as already with the newer SciPy. The
+  results of the other lines do not change.
+
 ## 1.9.1
 
 Fixes found by reading the whole code and testing it on wrong or unusual input (`tests/test_fixes_1_9_1.py`).

@@ -60,6 +60,17 @@ def test_width_not_measured():
     assert area == pytest.approx(0.05)                             # known all the same (before: 0)
 
 
+@pytest.mark.parametrize('n_pixels', [0, 1, 2, 3])
+def test_no_spline_with_fewer_than_4_pixels(monkeypatch, n_pixels):
+    """1.9.2: the older scipy versions stop with an error of their own, which is not a ValueError."""
+    def spline(*args, **kwargs):
+        raise Exception('(m>k) failed for hidden m')
+    monkeypatch.setattr('salvador.fitting.UnivariateSpline', spline)
+    wave = 5500 + 0.1 * np.arange(n_pixels)
+    res, width, _, _ = new_res_est(wave, np.full(n_pixels, 0.8), 5500.0, 20000, 5499, 5501, 'ABU')
+    assert res == 0 and width == pytest.approx(5500 / 20000)
+
+
 def test_auto_res_keeps_the_input_without_a_measure(settings, capsys):
     settings.auto_res_limit = 0.5
     wave = np.arange(5495, 5505, 0.01)
