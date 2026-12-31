@@ -349,6 +349,12 @@ def cleanup_linelist_cut():
     if LINELIST_CUT_DIR.is_dir():
         shutil.rmtree(LINELIST_CUT_DIR, ignore_errors=True)
 
+def isor_code(ratio: float) -> str:
+    """NEW (1.9.3): an isotopic ratio as written in the input of K2 and (with p for the point) in the names of the
+    synthetics: at most 4 decimals, an integer without them."""
+    return np.format_float_positional(float(ratio), precision=4, trim='-')
+
+
 def add_delta_entry(type_abu, abu_var, zcode, var):
     """Add to the abundance-variation file passed to K2 the entry of the line: DELTA (abundance),
     GF (log gf) or ISOR (isotopic ratio) for the element zcode, with the value var."""
@@ -360,8 +366,9 @@ def add_delta_entry(type_abu, abu_var, zcode, var):
     elif type_abu == 'ABU_GF':
         new_entry = f"GF {zcode} {abu_str}\n"
     elif type_abu == 'ISOR':
-        abu_str = f"{var:.0f}"
-        new_entry = f"ISOR {zcode} {abu_str}\n"
+        # FIX (1.9.3): with its decimals. Before, rounded to an integer: 3.5 was computed as 4 and used as 3.5 in the
+        # fit, and a ratio below 0.5 as 0, which K2 ignores
+        new_entry = f"ISOR {zcode} {isor_code(var)}\n"
     else:
         return # Leave the function if the keyword is not recognized
 
@@ -499,7 +506,7 @@ def write_name_syn(met, alpha, teff, logg, vt, l1, l2, file_abu_var, type_abu, z
         name_syn += f"_x{zlib.crc32(chr(10).join(others).encode()):08x}"
 
     if type_abu == 'ISOR':
-        name_syn += f"_ISOR_{symbol(zcode_str)}_{quantity:.0f}"
+        name_syn += f"_ISOR_{symbol(zcode_str)}_{isor_code(quantity)}".replace('.', 'p')
 
     name_syn += f"_{l1}_{l2}"
     return name_syn

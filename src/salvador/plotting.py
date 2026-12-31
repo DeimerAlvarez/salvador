@@ -4,6 +4,7 @@ import numpy as np
 from matplotlib.ticker import AutoMinorLocator, FormatStrFormatter, MultipleLocator
 
 from .config import cfg, plt
+from .fitting import isor_text
 
 class NullPlotter:
     """SPEED: stand-in for PlotManager in automatic runs whose plot is never saved
@@ -337,7 +338,7 @@ class PlotManager:
         if data['type_abu'] != 'ISOR':
             mask_abu = (abund > np.mean(abund) - 0.2) & (abund < np.mean(abund) + 0.2)
         elif data['type_abu'] == 'ISOR':
-            mask_abu = (abund > np.mean(abund) - 5) & (abund < np.mean(abund) + 5)
+            mask_abu = np.ones(abund.size, dtype=bool)      # (1.9.3) the range of the synthetics shown (fitting.isor_around)
 
         abund_cut, chi_cut = abund[mask_abu], chi[mask_abu]
 
@@ -350,7 +351,7 @@ class PlotManager:
             self.scatter_chi_minimo.set_label(f'A({elem})={abu_fin:.2f}')
         elif data['type_abu'] == 'ISOR':
             # NEW (1.8.0): a lower or upper limit (line_analysis.classify_isor)
-            self.scatter_chi_minimo.set_label(data.get('isor_label', f'ISOR ({elem})={abu_fin:.0f}'))
+            self.scatter_chi_minimo.set_label(data.get('isor_label', f'ISOR ({elem})={isor_text(abu_fin)}'))
         self.ax2.legend(loc='best', frameon=True, edgecolor='k')
         self.ax2.set_xlim(abund_cut[0], abund_cut[-1])
         self.ax2.set_ylim(min(chi_cut) - padding, max(chi_cut) + padding)

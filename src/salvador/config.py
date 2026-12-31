@@ -7,6 +7,7 @@ command (configure_warnings, select_backend), not at import.
 """
 import matplotlib
 import difflib
+import math
 import os
 import re
 import sys
@@ -138,11 +139,6 @@ class Config:
         """'y' when a grid of precomputed synthetic spectra is used (PATH_SYN given)."""
         return 'y' if self.path_syn else 'n'
 
-    @property
-    def limit_iter(self):
-        """Iterations of the automatic mode allowed by LIMIT_ABU (default +-3 dex = 11 iterations)."""
-        return (self.limit_abu * 5) - 4
-
     def ew_selection(self) -> tuple[float, float, Optional[float]]:
         """Limits of the selection of the lines by their strength (see summary.ew_selection_flag):
         (minimum EWR, maximum EWR, minimum COG slope or None).
@@ -199,8 +195,14 @@ def load_config(path='input.salvador'):
                 if not row.strip() or row.strip().startswith('#'):
                     continue
                 parts = row.split('=', 1)
-                if len(parts) == 2:
-                    raw[parts[0].strip()] = parts[1].strip()
+                # CHECK (1.9.3): before, silently
+                if len(parts) != 2:
+                    print(f"WARNING ({path}): the row '{row.strip()}' has no '=' and is ignored (KEYWORD = value)")
+                    continue
+                key, value = parts[0].strip(), parts[1].strip()
+                if key in raw:
+                    print(f"WARNING ({path}): keyword '{key}' given more than once: the last value is used ({value})")
+                raw[key] = value
     except FileNotFoundError:
         sys.exit(f'Error: the input file {path} does not exist in {Path.cwd()}')
 
@@ -221,6 +223,9 @@ def load_config(path='input.salvador'):
         try:
             values[field] = convert(raw[key])
         except ValueError:
+            sys.exit(f"Error: {key} = '{raw[key]}' in {path} is not a valid value")
+        # CHECK (1.9.3): before, nan passed all the checks and the selection with this keyword was not done
+        if isinstance(values[field], float) and math.isnan(values[field]):
             sys.exit(f"Error: {key} = '{raw[key]}' in {path} is not a valid value")
     cfg = Config(**values)
     # FIX: absolute path, so the grid is found also by the parallel workers (NPROC > 1), which run
@@ -265,6 +270,8 @@ def load_config(path='input.salvador'):
                                  ('ROT_NMC', cfg.rot_nmc, cfg.rot_nmc >= 0, 'cannot be negative')):
         if not ok:
             sys.exit(f"Error: {key} {rule} in {path} (found {value:g})")
+    if cfg.rot_nmc < 2:
+        print(f'WARNING ({path}): ROT_NMC = {cfg.rot_nmc}: no Monte Carlo errors of the rotation (written as 0)')
     if cfg.auto_res_limit > 0 and cfg.path_syn:
         print(f'WARNING ({path}): AUTO_RES is not used with a grid of synthetic spectra (PATH_SYN): the resolution is that of the linelist')
     if cfg.ewr_max is not None and cfg.ewr_max <= cfg.ewr_min:

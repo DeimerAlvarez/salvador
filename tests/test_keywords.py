@@ -13,7 +13,11 @@ and d_vt change by 0.01-0.02 dex; MOLEC, sigma_fit +0.001 and Q -0.01. The synth
 abundances were computed with K2 and added to the cache of ABU2 (Mg: the model and the models with
 Teff + 100 K and vt + 0.1 km/s, as for 1.7.0), so no synthetic is interpolated any more; logg + 0.10
 is still missing (d_logg 99.99). 1.9.1, ABU2: the parameter errors at the resolution found by AUTO_RES
-for the line (R = 32400; before, estimated again with vt + 0.1 km/s, 30900): d_vt of the Fe line -0.08."""
+for the line (R = 32400; before, estimated again with vt + 0.1 km/s, 30900): d_vt of the Fe line -0.08.
+1.9.3 (level of the synthetic in NORM = 1, new continuum of NORM = 2, ratios of ISOR below 10 with decimals, new
+SNR): ABU2, A(Fe) and A(Mg) +0.02 dex; ISOR, 5.42 +- 0.89 (before 4 +- 1); MOLEC, A(C) +0.06; ROTAT, A(Ca) +0.01. The
+synthetics of the new abundances and of the models with logg + 0.10 were computed with K2 and added to the cache, so
+d_logg is no longer 99.99."""
 import pytest
 
 from conftest import KEYWORDS, prepare_case, run_salvador
@@ -63,8 +67,7 @@ def test_results_as_expected(runs, name):
     run = runs(name)
     assert run.returncode == 0, run.output
     missing = [c for c in run.k2_calls if c.startswith('MISSING')]
-    # every synthetic from the cache, except the ABU2 fit with logg + 0.10 (see the docstring)
-    assert all(name == 'ABU2' and 'g087' in c for c in missing), missing
+    assert not missing, missing             # every synthetic from the cache
     assert not any(c.startswith('INTERPOLATED') for c in run.k2_calls)
     for result in CASES[name][1]:
         assert rows(run.path / result) == rows(KEYWORDS / name / 'expected' / result), result

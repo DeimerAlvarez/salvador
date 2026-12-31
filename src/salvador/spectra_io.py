@@ -277,42 +277,103 @@ def _increasing_pixels(wave: np.ndarray | None, flux: np.ndarray | None, name: s
     return unique, np.bincount(inverse, weights=flux) / counts
 
 
+### NEW (1.9.3): wavelength units and names of the columns accepted in the FITS spectra
+WAVE_UNITS = {'': 1.0, 'angstrom': 1.0, 'angstroms': 1.0, 'ang': 1.0, 'a': 1.0, 'aa': 1.0, '0.1nm': 1.0, 'nm': 10.0, 'nanometer': 10.0,
+              'nanometers': 10.0, 'um': 1e4, 'micron': 1e4, 'microns': 1e4, 'micrometer': 1e4, 'micrometers': 1e4, 'm': 1e10}
+WAVE_COLUMNS = ('WAVE', 'WAVELENGTH', 'LAMBDA', 'AWAV', 'WL', 'LOGLAM')
+FLUX_COLUMNS = ('FLUX', 'FLUX_REDUCED', 'NORM_FLUX', 'FLUX_NORM', 'SPEC', 'SPECTRUM')
+SHORTEST_WAVE = 2500.0      # A: a warning for a spectrum that ends at shorter wavelengths (nm?)
+
+
+def _is_fits(path: Path) -> bool:
+    """True for a FITS file, from its first bytes; for a compressed file, from its name (.fits.gz)."""
+    with open(path, 'rb') as f:
+        start = f.read(6)
+    return start == b'SIMPLE' or (start[:2] == b'\x1f\x8b' and '.fit' in path.name.lower())
+
+
+def _to_angstrom(wave: np.ndarray, unit: str, log: bool, name: str) -> np.ndarray:
+    """Wavelengths of a FITS file in A, from their unit (CUNIT1 or TUNIT) and, if log, from their logarithm."""
+    if log:     # log10 (3.0-4.5 for the optical and the infrared) or natural logarithm (6.9-10.4) of the wavelength
+        wave = 10.0 ** wave if np.nanmax(wave) < 6 else np.exp(wave)
+    factor = WAVE_UNITS.get(unit.strip().lower().replace(' ', ''))
+    if factor is None:
+        print(f"Warning: {name}: unit of the wavelengths '{unit}' not known: used as A")
+    return wave * (factor or 1.0)
+
+
+def _fits_spectrum(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    """NEW (1.9.3): wavelengths [A] and fluxes of a FITS spectrum: the first extension with an image and CRVAL1, or
+    with a table that has a column of wavelengths and one of fluxes (WAVE_COLUMNS, FLUX_COLUMNS; e.g. the ESO
+    products). Before, only an image in the primary extension, with linear wavelengths in A: an image in 2D was read as
+    one long spectrum, and logarithmic wavelengths or nm as A.
+
+    Raises:
+        ValueError: no spectrum, or wavelengths that cannot be computed.
+    """
+    with pyfits.open(path) as hdulist:
+        for hdu in hdulist:
+            header, data = hdu.header, hdu.data
+            if data is None:
+                continue
+            if isinstance(hdu, (pyfits.BinTableHDU, pyfits.TableHDU)) and not isinstance(hdu, pyfits.CompImageHDU):
+                columns = {column.name.upper(): column for column in hdu.columns}
+                wave_name = next((name for name in WAVE_COLUMNS if name in columns), None)
+                flux_name = next((name for name in FLUX_COLUMNS if name in columns), None)
+                if wave_name and flux_name:
+                    wave, flux = (np.array(data[columns[name].name], dtype=np.float64).ravel() for name in (wave_name, flux_name))
+                    return _to_angstrom(wave, columns[wave_name].unit or '', wave_name == 'LOGLAM', path.name), flux
+                continue
+            if 'CRVAL1' not in header:
+                continue
+            flux = np.array(data, dtype=np.float64)
+            if flux.size > flux.shape[-1]:
+                print(f'Warning: {path.name} is not a one-dimensional spectrum (shape {flux.shape}): only its first row is used')
+            flux = flux.reshape(-1, flux.shape[-1])[0]
+            kind = str(header.get('CTYPE1', '')).upper()
+            if kind.startswith(('MULTISPE', 'FREQ', 'VELO', 'VRAD', 'VOPT', 'ENER', 'WAVN', 'PIXEL')):
+                raise ValueError(f'CTYPE1 = {kind}: a wavelength for each pixel, linear or logarithmic, is needed')
+            crval = float(header['CRVAL1'])
+            # FIX (1.9.1): CD1_1 first: when both are present CDELT1 must be ignored (FITS standard)
+            cdelt = float(header.get('CD1_1', header.get('CDELT1', 1.0)))
+            if 'CRPIX1' not in header:
+                print(f'Warning: {path.name} has no CRPIX1: CRVAL1 is used as the wavelength of the first pixel')
+            pix = float(header.get('CRPIX1', 1.0))      # Reference Pixel
+            wave = crval - (cdelt * pix - cdelt) + np.arange(len(flux)) * cdelt
+            log = 'LOG' in kind or header.get('DC-FLAG', 0) == 1
+            if log and crval > 12:      # FITS standard (WAVE-LOG, AWAV-LOG): CRVAL1 is a wavelength
+                wave, log = crval * np.exp((wave - crval) / crval), False
+            return _to_angstrom(wave, str(header.get('CUNIT1', '')), log, path.name), flux
+    raise ValueError(f'no image with CRVAL1 and no table with a column of wavelengths ({", ".join(WAVE_COLUMNS)}) and one of '
+                     f'fluxes ({", ".join(FLUX_COLUMNS)})')
+
+
 def read_spec(spec_file):
-    """Read an observed spectrum: FITS (wavelengths from CRVAL1, CD1_1 or CDELT1, CRPIX1) or ASCII
-    (two columns). Returns (wavelength, flux), or (None, None) if the file cannot be read."""
+    """Read an observed spectrum: FITS (see _fits_spectrum) or ASCII (two columns, wavelengths in A).
+    Returns (wavelength, flux), or (None, None) if the file cannot be read."""
     filepath = Path(spec_file)
 
     if not filepath.exists():
         print(f"Error: File not found: {spec_file}")
         return None, None
 
+    is_fits = False
     try:
-        # Check whether the extension is .fits (case insensitive)
-        if filepath.suffix.lower() == '.fits':
-            with pyfits.open(filepath) as hdulist:
-                header = hdulist[0].header
-                flux = np.array(hdulist[0].data, dtype=np.float64).ravel() # .ravel() flattens the array
-
-                crval = header['CRVAL1']
-                # FIX (1.9.1): CD1_1 first: when both are present CDELT1 must be ignored (FITS standard)
-                cdelt = header.get('CD1_1', header.get('CDELT1', 1.0))
-                pix = header['CRPIX1']  # Reference Pixel
-                wave = crval - (cdelt * pix - cdelt) + np.arange(len(flux)) * cdelt
-                return _increasing_pixels(*_finite_pixels(wave, flux, filepath.name), filepath.name)
-
+        is_fits = _is_fits(filepath)
+        if is_fits:
+            wave, flux = _fits_spectrum(filepath)
         else:
             wave, flux = np.genfromtxt(filepath, comments='#', usecols=(0, 1), dtype=float, unpack=True, autostrip=True)
-            return _increasing_pixels(*_finite_pixels(wave, flux, filepath.name), filepath.name)
-
-    except KeyError as e:
-        print(f"Error: Missing key in the header of FITS file {filepath.name}: {e}")
-        return None, None
-    except (ValueError, IndexError):
-        print("Error: Format of the ASCII file not valid or empty file.")
+        wave, flux = _increasing_pixels(*_finite_pixels(wave, flux, filepath.name), filepath.name)
+    except (ValueError, IndexError) as e:
+        print(f"Error: FITS file {filepath.name} not read: {e}" if is_fits else "Error: Format of the ASCII file not valid or empty file.")
         return None, None
     except Exception as e:
         print(f"Error while reading {filepath.name}: {e}")
         return None, None
+    if wave is not None and wave[-1] < SHORTEST_WAVE:
+        print(f'WARNING: the wavelengths of {filepath.name} end at {wave[-1]:.1f}: they must be in A')
+    return wave, flux
 
 
 def is_line_in_grid(filename, line_value):

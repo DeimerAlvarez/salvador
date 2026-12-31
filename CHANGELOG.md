@@ -1,5 +1,55 @@
 # Changelog
 
+## 1.9.3
+
+Fixes found by a review of the whole code, with simulations and runs with K2 (`tests/test_fixes_1_9_3.py`).
+
+### Fixed: results (abundances and errors can change)
+
+* `NORM = 2`: the continuum between the windows is a straight line fitted to the windows within 4 A (at least two on each
+  side), weighted with their distance and number of pixels. Before, a cubic through all the windows, which followed their
+  noise and amplified it in the gaps. In simulations at S/N = 100 with the windows of real stars, the error of the continuum
+  at the lines is 0.1-0.2% (median; before 0.3-0.5%) and at most 0.4% (before 6%). A warning when the nearest window is
+  more than 10 A from the line.
+* `NORM = 2` with a shift of the spectrum (`NPIX_RV`, or `wa` in interactive mode): the spectrum is normalized again
+  after the shift. Before, the windows were on the pixels of the spectrum before the shift.
+* `NORM = 1`: the observed spectrum is set to the level of the synthetic at its continuum points, not to 1. It matters
+  when the window has no real continuum.
+* `NORM = 0` and `1`: the SNR is measured on the pixels without lines in the synthetic, or on the residuals if there are
+  few. Before, the lines counted as noise: SNR 0.1-0.9 of the true one, and errors too large. At R ~ 7000 it is
+  uncertain by 30-50%, and at R ~ 3000 the window has too few pixels: there the SNR is as before (0.2-0.8 of the true one).
+* `ISOR`: the ratios below 1 are measured (6Li/7Li, 151Eu/153Eu); before, the search stopped at 1. The first synthetics are
+  the starting ratio and its neighbours in a fixed list that is about even in the fraction of the isotopes. Ratios below 10
+  have 2 decimals (3 below 0.1); before, integers. An upper limit (flag -8) now means that the lighter isotope is not detected.
+  A starting ratio of 0 is an error (K2 ignored it).
+* Search of the chi2 minimum: from its position, not from the slope of the chi2 at the ends of the synthetics. With an
+  irregular chi2 (molecular bands, blends) lines with a good minimum were rejected as out of limit.
+* The interpolated flux of the synthetics is at least 0.001: in very strong bands it was negative, with a false minimum.
+* Sigma-clipping: the dispersion is at least half of the scatter of the Fe I lines. With 3-5 lines the MAD is often much
+  smaller than their scatter by chance, and good lines were rejected.
+* A line for which K2 gives no equivalent width (not in the linelists: wrong wavelength or element) is rejected with flag
+  -3 and a message. Before, the abundance of whatever is in the fit region was used.
+* `AUTO_RES`: the resolution estimated from the line is kept only if the fit improves.
+* `ROTAT`: the error of v sin i is at least `ROT_STEP`/sqrt(12) (it was 0 with a coarse step).
+* The same wavelength twice in the linelist for `ABU2` or `ROTAT`: the columns of the first row, not of the last.
+
+### Fixed: interactive mode
+
+* `y` with the chi2 minimum at the edge of the synthetics: a warning; a second `y` accepts it.
+* `aw` with a window already present, or without pixels, stopped the line with an error. `aw` and `dw` keep the factor of `c`.
+
+### Input
+
+* FITS spectra: any extension of the name (recognized from the content, also `.fits.gz`), image extensions, tables
+  with wavelength and flux columns (ESO products), units nm and micron, logarithmic wavelengths. Of an image with
+  several rows only the first is used, with a warning (before, all the rows were joined). A warning if the wavelengths do not seem in A.
+* `input.salvador`: warnings for rows without `=`, keywords given twice and `ROT_NMC` < 2; `nan` is an error.
+
+### Tests and data
+
+* The synthetics needed by the new results were computed with K2 and added to the test cases, which now include the
+  parameter errors of `ABU2` with logg + 0.10. `tutorial/expected` updated.
+
 ## 1.9.2
 
 * Fixed: with the SciPy versions for Python 3.10 and 3.11, a line with fewer than 4 pixels in the region of the fit stopped

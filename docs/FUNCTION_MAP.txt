@@ -30,6 +30,7 @@ Config                     salvador/config.py             Settings of a salvador
 configure_warnings         salvador/config.py             Warnings policy of a salvador run (see HARMLESS_WARNINGS). Called by the salvador command;
 confirm_resolution_change  salvador/line_analysis.py      New resolution, asking for a confirmation if it differs from the old one by more than a
 continuum_sigma            salvador/fitting.py            NEW (1.7.0): relative error of the continuum level at the line due to the noise of the pixels
+continuum_weights          salvador/normalization.py      NEW (1.9.3): weights of the continuum windows for the continuum at the wavelengths wave (NORM = 2):
 convolve_gauss             salvador/fitting.py            Broaden the synthetic spectra to the resolution res (Gaussian instrumental profile). With
 convolve_gauss2            salvador/fitting.py            Broaden one spectrum to the resolution res (Gaussian instrumental profile).
 convolve_rows              salvador/rotation.py           Convolve each row of spectra (n, npix) with kernel; the edges are extended with the first
@@ -43,7 +44,7 @@ ew_selection_flag          salvador/summary.py            Flag of a line from it
 extend_in_abundance        salvador/fitting.py            Synthetics at the abundances abu_new from the synthetics of the fit (abu, spectra).
 extract_abu                salvador/summary.py            [X/Fe] of the species nel and its errors, combined with those of Fe (s_stat_Fe, fe_errors);
 extract_abu_fe             salvador/summary.py            [Fe/H] from the Fe I (or Fe II) lines: mean, errors and the absolute abundance (params_XH).
-extract_abu_isor           salvador/summary.py            Isotopic ratio of the species nel in grid mode (with K2: isor_star_ratio): mean and errors, rounded to integers.
+extract_abu_isor           salvador/summary.py            Isotopic ratio of the species nel in grid mode (with K2: isor_star_ratio): mean and errors, rounded to integers (2 decimals below 10).
 FailureCounter             salvador/cli.py                Lines in a row stopped by an error: the run stops at MAX_FAILURES (most likely a problem
 fe_diagnostic_plot         salvador/plotting.py           Fe I (and Fe II) abundances of a .fit file against wavelength, excitation potential and
 find_clipped_regions       salvador/normalization.py      Continuum regions cleaned of absorption features: in each region the pixels outside 5 sigma
@@ -66,13 +67,20 @@ init_parallel_worker       salvador/parallel.py           Runs once in each work
 interp_in_abundance        salvador/fitting.py            Interpolation in abundance of a set of spectra, for all pixels at once.
 is_line_in_grid            salvador/spectra_io.py         True if the wavelength range in the name of a grid synthetic (..._w1_w2.nb) contains the line.
 isolate_pure_line          salvador/fitting.py            Part of a synthetic profile that belongs to the main line only: from the minimum, outwards
+isor_around                salvador/fitting.py            Isotopic ratios of the synthetics shown on the two sides of the best fit: -+ 5; NEW (1.9.3): half and twice the
+isor_code                  salvador/k2_interface.py       NEW (1.9.3): an isotopic ratio as written in the input of K2 and (with p for the point) in the names of the
+isor_fine_grid             salvador/fitting.py            NEW (1.9.3): isotopic ratios between low and high (included) where the chi2 is computed: in steps of 1 above 10 (10
+isor_first_grid            salvador/fitting.py            NEW (1.9.3): isotopic ratios of the first three synthetics of an ISOR line: the starting ratio (linelist) and
 isor_fraction              salvador/fitting.py            NEW (1.8.0): fraction of the minor isotope, 1 / (ratio + 1), for an isotopic ratio of ISOR
 isor_limit                 salvador/fitting.py            NEW (1.8.0): result of an ISOR line from the fraction of the minor isotope x and its error
+isor_next                  salvador/fitting.py            NEW (1.9.3): next isotopic ratio of the search, above ('up') or below ('down') ratio; None at the ends of ISOR_RATIOS.
 isor_perturbed_fraction    salvador/fitting.py            NEW (1.9.0): fraction of the minor isotope of an ISOR line with other atmospheric parameters (param1), from
 isor_ratio_error           salvador/fitting.py            NEW (1.9.0): error of the isotopic ratio 1/x - 1 from the error of the fraction x (first order);
 isor_sensitivity           salvador/fitting.py            Fraction of the minor isotope x = 1 / (ratio + 1) of an ISOR line and its error. The profile is
 isor_star_ratio            salvador/summary.py            NEW (1.9.0): isotopic ratio of the species nel of a star from the fractions of the minor isotope x
 isor_template              salvador/fitting.py            NEW (1.9.0): change of the profile of an ISOR line for a unit change of the fraction of the minor
+isor_template_ratios       salvador/fitting.py            NEW (1.9.3): isotopic ratios of the two synthetics for dF/dx (isor_template) of a line with this ratio: without the
+isor_text                  salvador/fitting.py            NEW (1.9.3): an isotopic ratio (or its error) as text: integer from 10, 2 decimals below 10, 3 below 0.1.
 k2_linelist                salvador/k2_interface.py       Linelist file to pass to K2 for the window [w1, w2] (A). The last 3 windows are kept.
 K2FormatError              salvador/k2_interface.py       The EW file of K2 (info_ew.txt) has no slope of the curve of growth: K2 is older than the
 label_width                salvador/plotting.py           Width [pt] of a tick label: digits DIGIT_EM wide, the point half of it.
@@ -86,10 +94,11 @@ main                       salvador/cli.py                Entry point of the sal
 mc_seed                    salvador/fitting.py            Reproducible seed for the Monte Carlo of one line: the same star, line, element and keyword
 MCInputs                   salvador/fitting.py            NEW (1.7.0): inputs of the Monte Carlo error of a line (abu_mc_line), from abu_determination.
 measure_line               salvador/line_analysis.py      Measure one line: abundance (ABU, ABU2, MOLEC, ABU_GF, ABUF), isotopic ratio (ISOR) or
+merge_windows              salvador/normalization.py      Continuum windows in order of wavelength, with the duplicated and the overlapping ones merged
 model_name_codes           salvador/spectra_io.py         Atmospheric parameters as they are written in the names of the synthetic spectra.
 new_res_est                salvador/fitting.py            Measure the observed line between fit1 and fit2: FWHM, center and area, each the mean of a
-norm1                      salvador/normalization.py      Re-scale the observed spectrum using the sythetic one.
-norm2                      salvador/normalization.py      Normalization with continuum windows (NORM = 2): the mean flux in each window gives the
+norm1                      salvador/normalization.py      Re-scale the observed spectrum using the sythetic one: its median flux at the continuum points of the
+norm2                      salvador/normalization.py      Normalization with continuum windows (NORM = 2). The continuum is the ratio of the mean observed flux
 norm3                      salvador/normalization.py      Normalization with a polynomial fit of observed/synthetic (NORM = 3). STILL UNDER DEVELOPMENT:
 NullPlotter                salvador/plotting.py           SPEED: stand-in for PlotManager in automatic runs whose plot is never saved
 parallel_available         salvador/parallel.py           Number of worker processes to use (1 = sequential).
@@ -109,7 +118,7 @@ read_fit_table             salvador/fit_files.py          A .fit file of any ver
 read_grid_file             salvador/spectra_io.py         Read a grid synthetic (cached, read-only arrays: see GRID_CACHE_SIZE).
 read_info_ew               salvador/k2_interface.py       EW [mA], EP [eV], log gf and slope of the curve of growth from the EW file of K2.
 read_solar_data            salvador/elements.py           Read the table of solar abundances (default: solar_table_path()): one list of fields per
-read_spec                  salvador/spectra_io.py         Read an observed spectrum: FITS (wavelengths from CRVAL1, CDELT1 or CD1_1, CRPIX1) or ASCII
+read_spec                  salvador/spectra_io.py         Read an observed spectrum: FITS (see _fits_spectrum) or ASCII (two columns, wavelengths in A).
 read_synthetic             salvador/k2_interface.py       Read a synthetic spectrum of K2 and check that it can be used.
 read_two_columns           salvador/spectra_io.py         SPEED: fast reader for 2-column ASCII spectra. Same arrays as
 readsyn                    salvador/spectra_io.py         Read and broaden the grid synthetics. Returns wl_syn, the tuple of broadened spectra and
@@ -140,6 +149,7 @@ vmac_doyle                 salvador/rotation.py           Doyle et al. (2014), e
 vmac_valenti_fischer       salvador/rotation.py           Valenti & Fischer (2005), eq. (1) with the sign of their Fig. 3 and text (vmac increases with
 VmacRelation               salvador/rotation.py           A macroturbulence relation vmac(Teff, logg) with its calibration range and scatter.
 wavelength_ticks           salvador/plotting.py           Major ticks of the wavelength axis of the main panel, and the step of the minor ticks
+window_means               salvador/normalization.py      NEW (1.9.3): mean wavelength and number of pixels of each continuum window, and the mean of each of the
 write_line_result          salvador/cli.py                Write the results of one line, exactly as the former loop did.
 write_name_syn             salvador/k2_interface.py       Name of a synthetic spectrum in synth_out/, built from all the parameters that define it
 zoom_ticks                 salvador/plotting.py           Major ticks of the wavelength axis of the zoom panel and the decimals of their labels.

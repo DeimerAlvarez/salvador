@@ -10,10 +10,17 @@ from .config import ksize, plt
 
 
 MIN_ISLAND = 3      # pixels: smallest group of continuum pixels used by NORM = 2 (find_clipped_regions)
+# NEW (1.9.3): local continuum of NORM = 2 (continuum_weights)
+CONT_HALF_WIDTH = 4.0   # A: windows within this distance are used for the continuum at a wavelength
+CONT_STEP = 0.25        # A: step of the wavelengths where the continuum is computed (linear in between)
+CONT_FAR = 10.0         # A: without a window within this distance of a line, a warning (cli._norm2_window_warning)
 
 
 def norm1(wvl_obs, fl_obs, wvl_syn, fl_syn, continuum_delta=0.005):
-    """Re-scale the observed spectrum using the sythetic one."""
+    """Re-scale the observed spectrum using the sythetic one: its median flux at the continuum points of the
+    synthetic (flux within continuum_delta of the maximum) is set to that of the synthetic at the same points.
+    FIX (1.9.3): before, it was set to 1, also when the synthetic is below 1 there (crowded spectra or low
+    resolution, no real continuum in the window): the observed lines were too shallow."""
 
     try:
         max_continuum_syn = np.nanmax(fl_syn)
@@ -41,7 +48,8 @@ def norm1(wvl_obs, fl_obs, wvl_syn, fl_syn, continuum_delta=0.005):
         print("Warning: Continuum level not valid. Impossible to re-normalize.")
         return fl_obs
 
-    fl_obs_renorm = fl_obs / current_continuum_level
+    level_syn = np.nanmedian(fl_syn[continuum_mask_syn][np.isfinite(fl_obs_at_continuum)])
+    fl_obs_renorm = fl_obs / current_continuum_level * level_syn
     return fl_obs_renorm
 
 
@@ -62,40 +70,21 @@ def load_cw_regions(file_path):
         print(f"Error: continuum windows not read from {file_path} (two columns, in A, are needed): {e}")
         return np.array([]), np.array([])
 
+    return merge_windows(df['lambda1'].to_numpy(), df['lambda2'].to_numpy())
 
-    # 2. Remove EXACT duplicates
-    df_unique = df.drop_duplicates()
 
-    # 3. Sort by lambda1 (needed to merge)
-    df_sorted = df_unique.sort_values(by='lambda1').reset_index(drop=True)
-
-    if df_sorted.empty:
-        return np.array([]), np.array([])
-
-    # 4. Merge the overlapping regions
-    merged_left = []
-    merged_right = []
-
-    current_left = df_sorted.loc[0, 'lambda1']
-    current_right = df_sorted.loc[0, 'lambda2']
-
-    for i in range(1, len(df_sorted)):
-        next_left = df_sorted.loc[i, 'lambda1']
-        next_right = df_sorted.loc[i, 'lambda2']
-
-        if next_left <= current_right:
-            current_right = max(current_right, next_right)
+def merge_windows(left, right) -> tuple[np.ndarray, np.ndarray]:
+    """Continuum windows in order of wavelength, with the duplicated and the overlapping ones merged
+    (1.9.3: a function of its own, used also by the command aw of the interactive mode)."""
+    left, right = np.asarray(left, dtype=float), np.asarray(right, dtype=float)
+    merged: list[list[float]] = []
+    for k in np.argsort(left, kind='stable'):
+        if merged and left[k] <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], right[k])
         else:
-            merged_left.append(current_left)
-            merged_right.append(current_right)
-            current_left = next_left
-            current_right = next_right
+            merged.append([left[k], right[k]])
+    return np.array([m[0] for m in merged]), np.array([m[1] for m in merged])
 
-    # 5. Save the last region
-    merged_left.append(current_left)
-    merged_right.append(current_right)
-
-    return np.array(merged_left), np.array(merged_right)
 
 def find_clipped_regions(wv_left_raw, wv_right_raw, wvl, fl):
     """Continuum regions cleaned of absorption features: in each region the pixels outside 5 sigma
@@ -141,62 +130,72 @@ def find_clipped_regions(wv_left_raw, wv_right_raw, wvl, fl):
     return np.array(wv_left_new), np.array(wv_right_new)
 
 
+def continuum_weights(centres: np.ndarray, n_pix: np.ndarray, wave: np.ndarray) -> np.ndarray:
+    """NEW (1.9.3): weights of the continuum windows for the continuum at the wavelengths wave (NORM = 2):
+    continuum = weights @ (value of each window).
+
+    The continuum at a wavelength is a straight line fitted to the windows around it, evaluated there. Each
+    window has a weight in the fit equal to its number of pixels times the tricube function of its distance,
+    (1 - (distance / h)^3)^3, with h = CONT_HALF_WIDTH, or more if needed to have at least two windows on
+    each side. Outside the first or the last window: the line of the windows within CONT_HALF_WIDTH of it
+    (at least two).
+
+    Args:
+        centres: Mean wavelengths of the windows, in increasing order (at least 2) [A].
+        n_pix: Number of pixels of the windows.
+        wave: Wavelengths [A].
+
+    Returns:
+        Weights, shape (len(wave), len(centres)); the sum of each row is 1.
+    """
+    x, wave = np.asarray(centres, dtype=float), np.atleast_1d(np.asarray(wave, dtype=float))
+    d = x[None, :] - wave[:, None]
+    k = np.searchsorted(x, wave)            # windows on the left of each wavelength
+    # the third window on each side is at the edge of the tricube (weight ~0): two on each side are used
+    far = np.maximum(np.abs(wave - x[np.clip(k - 3, 0, x.size - 1)]), np.abs(x[np.clip(k + 2, 0, x.size - 1)] - wave))
+    outside = np.maximum(x[0] - wave, wave - x[-1])
+    h = np.maximum(CONT_HALF_WIDTH + np.maximum(outside, 0.0), 1.01 * far)
+    w = np.clip(1.0 - (np.abs(d) / h[:, None]) ** 3, 0.0, None) ** 3 * np.asarray(n_pix, dtype=float)[None, :]
+    s0, s1, s2 = w.sum(axis=1), (w * d).sum(axis=1), (w * d ** 2).sum(axis=1)
+    det = s0 * s2 - s1 ** 2
+    line = det > 1e-6 * s0 ** 2             # otherwise (one window, or all at the same wavelength): the mean
+    return np.where(line[:, None], w * (s2[:, None] - s1[:, None] * d) / np.where(line, det, 1.0)[:, None], w / s0[:, None])
+
+
+def window_means(wv_left, wv_right, wvl: np.ndarray, *fluxes: np.ndarray) -> tuple[np.ndarray, ...]:
+    """NEW (1.9.3): mean wavelength and number of pixels of each continuum window, and the mean of each of the
+    given fluxes in it, in order of wavelength. The windows without pixels are left out."""
+    rows = []
+    for left, right in zip(wv_left, wv_right):
+        inside = (wvl >= left) & (wvl <= right)
+        if np.any(inside):
+            rows.append([np.mean(wvl[inside]), np.count_nonzero(inside), *(np.mean(f[inside]) for f in fluxes)])
+    table = np.array(sorted(rows)) if rows else np.empty((0, 2 + len(fluxes)))
+    table = table[np.all(np.isfinite(table), axis=1)]
+    return tuple(table.T)
+
+
 def norm2(wv_left_clean, wv_right_clean, wvl, fl, fl_syn=None):
-    """Normalization with continuum windows (NORM = 2): the mean flux in each window gives the
-    continuum, interpolated over the spectrum (cubic with 4 or more windows, otherwise linear).
-    With the synthetic fl_syn, the normalized flux is multiplied by the level of the synthetic in
-    the same windows (interpolated in the same way), so that weak lines inside the windows do not
-    lower the continuum. Returns the normalized flux (the input flux if there are < 2 windows)."""
-    wv_cont = np.array([])
-    fl_cont = np.array([])
+    """Normalization with continuum windows (NORM = 2). The continuum is the ratio of the mean observed flux
+    to the mean flux of the synthetic fl_syn (1 if not given) in the windows, so that weak lines inside the
+    windows do not lower it; between the windows, a straight line fitted to those within a few A of each
+    wavelength (continuum_weights). Returns the normalized flux (the input flux if there are < 2 windows).
 
-    if fl_syn is not None:
-        fl_cont_syn = np.array([])
-
-    # 1. Collect all the points of all the clean regions
-    for i in range(len(wv_left_clean)):
-        mask = (wvl >= wv_left_clean[i]) & (wvl <= wv_right_clean[i])
-
-        A, B = np.mean(wvl[mask]), np.mean(fl[mask])
-
-        if not (np.isnan(A) or np.isnan(B)):
-            wv_cont = np.append(wv_cont, A)
-            fl_cont = np.append(fl_cont, B)
-
-            if fl_syn is not None:
-                C = np.mean(fl_syn[mask])
-                fl_cont_syn = np.append(fl_cont_syn, C)
-
-    # 2. Sort the points (needed for the interpolation)
-    sort_idx = np.argsort(wv_cont)
-    wv_cont = wv_cont[sort_idx]
-    fl_cont = fl_cont[sort_idx]
-
-    if fl_syn is not None:
-        fl_cont_syn = fl_cont_syn[sort_idx]
-
-    # 3. Check that there are enough points
-    num_points = len(wv_cont)
-    if num_points < 2:
+    CHANGED (1.9.3): before, a cubic interpolation through all the windows (linear with fewer than 4), of the
+    observed and of the synthetic levels. The cubic followed the noise of the narrow windows and amplified it
+    in the gaps between them: errors of the continuum at the lines 2-4 times larger than now, up to several
+    per cent for the lines in a gap."""
+    fluxes = (fl,) if fl_syn is None else (fl, fl_syn)
+    centres, n_pix, *levels = window_means(wv_left_clean, wv_right_clean, wvl, *fluxes)
+    if centres.size < 2:
         print("Error: not enough points to perform the normalization.")
         return fl
 
-    # Type of interpolation (cubic with enough points, otherwise linear)
-    kind_interp = 'linear' if num_points < 4 else 'cubic'
-
-    # 4. Interpolation of the observed spectrum (always)
-    interpolator = interp1d(wv_cont, fl_cont, kind=kind_interp, fill_value='extrapolate')
-    continuum = interpolator(wvl)
-
-    # 5. Final continuum, depending on the presence of the synthetic
-    if fl_syn is not None:
-        interp_syn = interp1d(wv_cont, fl_cont_syn, kind=kind_interp, fill_value='extrapolate')
-        continuum_syn = interp_syn(wvl)
-        fl_norm = (fl / continuum) * continuum_syn
-    else:
-        fl_norm = fl / continuum
-
-    return fl_norm
+    ratio = levels[0] if fl_syn is None else levels[0] / levels[1]
+    # up to 50 A from the first and the last window (constant farther away: a line needs windows within 50 A)
+    first, last = max(float(np.min(wvl)), centres[0] - 50.0), min(float(np.max(wvl)), centres[-1] + 50.0)
+    grid = np.linspace(first, last, max(2, int(np.ceil((last - first) / CONT_STEP)) + 1))
+    return fl / np.interp(wvl, grid, continuum_weights(centres, n_pix, grid) @ ratio)
 
 def norm3(wv_obs, fl_obs, wv_syn, fl_syn):  # TO BE IMPROVED (NORM = 3 is still under development)
     # work more on this normalization mode

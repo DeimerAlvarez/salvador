@@ -72,9 +72,11 @@ def test_limits():
     assert isor_limit(40, 0.02, 0.01, 3) == ('LL', 19.0)
     assert isor_limit(150, -0.01, 0.01, 3) == ('LL', 32.0)              # a negative x counts as 0
     assert isor_limit(3, 0.10, 0.15, 3) == ('LL', ISOR_REJECTED)        # limit below 1: no constraint
-    # chi2 minimum at the ratio 1: x - 3 sigma = 0.6 - 0.3 -> ratio < 3 (rounded up); at least 1
-    assert isor_limit(1, 0.6, 0.1, 3) == ('UL', 3.0)
-    assert isor_limit(1, 0.9, 0.01, 3) == ('UL', 1.0)
+    # 1.9.3: upper limit only if the lighter isotope is not detected: 1 - x = 0.02 + 0.03 -> ratio < 0.05 / 0.95 (rounded up)
+    assert isor_limit(0.02, 0.98, 0.01, 3) == ('UL', 0.053)
+    assert isor_limit(1, 0.6, 0.1, 3) == ('D', 1)                       # before, 'UL': the search stopped at the ratio 1
+    assert isor_limit(0.08, 0.926, 0.01, 3) == ('D', 0.08)              # 6Li/7Li
+    assert isor_limit(1, 0.9, 0.4, 3) == ('LL', ISOR_REJECTED)          # none of the two isotopes detected
     # ISOR_NSIG = 0 or no sensitivity (grid, parameter reruns): as before
     assert isor_limit(150, -0.01, 0.01, 0) == ('D', 150)
     assert isor_limit(1, np.nan, np.nan, 3) == ('D', 1)
@@ -102,7 +104,8 @@ def test_star_ratio():
     # negative fraction, ratio below 1, no constraint, no lines
     assert isor_star_ratio(nelem[:1], np.array([-0.02]), np.array([0.02]), 6.0, 2)['ratio'] == 24
     out = isor_star_ratio(nelem[:1], np.array([0.6]), np.array([0.1]), 6.0, 2)
-    assert (out['lim'], out['ratio']) == ('UL', 2.0)
+    assert out['lim'] == 'D' and out['ratio'] == pytest.approx(2 / 3)       # 1.9.3 (before, 'UL')
+    assert isor_star_ratio(nelem[:1], np.array([0.98]), np.array([0.02]), 6.0, 2)['lim'] == 'UL'
     assert isor_star_ratio(nelem[:1], np.array([0.1]), np.array([0.3]), 6.0, 2)['lim'] == '-'
     assert isor_star_ratio(nelem, x, np.array([0.1, 0.1, 0.1, np.nan]), 8.0, 2)['ratio'] == MISSING
     # parameter errors: changes of the fraction, combined with their sign over the lines

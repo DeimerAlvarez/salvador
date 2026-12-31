@@ -6,7 +6,6 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from scipy.integrate import trapezoid
-from scipy.interpolate import interp1d
 from scipy.interpolate import UnivariateSpline
 from scipy.optimize import curve_fit
 import astropy.units as u
@@ -19,6 +18,7 @@ from specutils.manipulation import extract_region
 
 from .config import SYNTH_OUT, cfg, init_ans, plt
 from .k2_interface import autok
+from .normalization import continuum_weights, window_means
 
 def interp_in_abundance(abu_new, abu, spectra, kind='linear'):
     """Interpolation in abundance of a set of spectra, for all pixels at once.
@@ -128,11 +128,19 @@ DER_SNR_NOISE = 1.482602 / np.sqrt(6.0)     # noise / median |2 f_i - f_(i-2) - 
 # NEW (1.8.0): sensitivity of an ISOR line to the minor isotope (isor_sensitivity, isor_limit)
 ISOR_NONE = 10000           # isotopic ratio of the synthetic without the minor isotope
 ISOR_REF = 4                # isotopic ratio of the reference synthetic
+ISOR_PURE = 0.0001          # NEW (1.9.3): isotopic ratio of the synthetic without the lighter isotope (K2 needs a ratio > 0)
+# NEW (1.9.3): ratios of the synthetics of the search (isor_first_grid, isor_next), from only the heavier to only the
+# lighter isotope: the fraction of the heavier one, 1/(ratio + 1), goes from 1 to 0
+ISOR_RATIOS = (ISOR_PURE, 0.05, 0.15, 0.4, 1, 2, 4, 7, 12, 20, 35, 60, 120, 300, 1000, ISOR_NONE)
+ISOR_CLOSE = 1.15           # NEW (1.9.3): two ratios of the search differ by more than this factor
 ISOR_FAR = 9                # NEW (1.9.0): ratio above which dF/dx uses ISOR_REF (isor_perturbed_fraction)
 ISOR_OFF_MIN = 5            # NEW (1.9.0): positions of the template outside the fit region / its pixels (isor_sensitivity)
 ISOR_EDGE = 0.5             # NEW (1.9.0): A at the ends of the window not used for the error (isor_sensitivity)
 ISOR_REJECTED = 99.99       # result of a rejected line (as line_analysis._rejected_result)
+MIN_FLUX = 1e-3             # NEW (1.9.3): smallest flux of the interpolated synthetics in the chi2 (abu_determination)
 MIN_DER_PIXELS = 10         # second differences needed by der_snr
+SNR_LEVEL = 0.98            # NEW (1.9.3): flux of the synthetic above which a pixel has no lines (_snr_from_synthetic)
+MIN_SNR_DIFFS = 40          # NEW (1.9.3): second differences needed from those pixels; otherwise the residuals are used
 
 
 def profile_sigma(dflux: np.ndarray, step: float, snr: float) -> float:
@@ -161,8 +169,54 @@ def profile_sigma(dflux: np.ndarray, step: float, snr: float) -> float:
 
 def isor_fraction(ratio):
     """NEW (1.8.0): fraction of the minor isotope, 1 / (ratio + 1), for an isotopic ratio of ISOR
-    (lighter / heavier isotope, at least 1)."""
+    (lighter / heavier isotope). With a ratio below 1 (e.g. 6Li/7Li) it is the fraction of the heavier isotope,
+    which is the more abundant one."""
     return 1.0 / (np.asarray(ratio, dtype=float) + 1.0)
+
+
+def isor_first_grid(start: float) -> np.ndarray:
+    """NEW (1.9.3): isotopic ratios of the first three synthetics of an ISOR line: the starting ratio (linelist) and
+    the ones of ISOR_RATIOS next to it. Before: start, start -+ 20, start -+ 10 or start -+ 30, start -+ 40, never below 1."""
+    ratios = np.array(sorted([r for r in ISOR_RATIOS if max(r / start, start / r) > ISOR_CLOSE] + [start]), dtype=float)
+    k = int(np.clip(np.searchsorted(ratios, start), 1, ratios.size - 2))
+    return ratios[k - 1:k + 2]
+
+
+def isor_next(ratio: float, direction: str) -> float | None:
+    """NEW (1.9.3): next isotopic ratio of the search, above ('up') or below ('down') ratio; None at the ends of ISOR_RATIOS."""
+    if direction == 'up':
+        return next((float(r) for r in ISOR_RATIOS if r > ratio * ISOR_CLOSE), None)
+    return next((float(r) for r in ISOR_RATIOS[::-1] if r < ratio / ISOR_CLOSE), None)
+
+
+def isor_fine_grid(low: float, high: float) -> np.ndarray:
+    """NEW (1.9.3): isotopic ratios between low and high (included) where the chi2 is computed: in steps of 1 above 10 (10
+    above 100, 100 above 1000), as before, but 0.01 below 10 and 0.001 below 0.1 (before, 1: 10-15% at a ratio of 3-5)."""
+    steps = ((0.0, 0.1, 0.001), (0.1, 10.0, 0.01), (10.0, 100.0, 1.0), (100.0, 1000.0, 10.0), (1000.0, 10000.0, 100.0))
+    grid = np.concatenate([a + step * np.arange(int(round((b - a) / step))) for a, b, step in steps])
+    return np.unique(np.round(np.r_[low, grid[(grid > low) & (grid < high)], high], 4))
+
+
+def isor_text(ratio: float) -> str:
+    """NEW (1.9.3): an isotopic ratio (or its error) as text: integer from 10, 2 decimals below 10, 3 below 0.1."""
+    return f'{ratio:.0f}' if abs(ratio) >= 9.995 else f'{ratio:.2f}' if abs(ratio) >= 0.0995 else f'{ratio:.3f}'
+
+
+def isor_around(ratio: float) -> tuple[float, float]:
+    """Isotopic ratios of the synthetics shown on the two sides of the best fit: -+ 5; NEW (1.9.3): half and twice the
+    ratio below 10 and above 100."""
+    if 10 <= ratio <= 100:
+        return ratio - 5.0, ratio + 5.0
+    return max(round(ratio / 2, 4), ISOR_PURE), min(max(round(ratio * 2, 4), 0.01), float(ISOR_NONE))
+
+
+def isor_template_ratios(ratio: float) -> tuple[float, float]:
+    """NEW (1.9.3): isotopic ratios of the two synthetics for dF/dx (isor_template) of a line with this ratio: without the
+    minor isotope and ISOR_REF, as before; below 1, on the other side: without the lighter isotope and 1 (or
+    1 / ISOR_REF, below 1 / ISOR_FAR)."""
+    if ratio >= 1:
+        return ISOR_NONE, ISOR_REF
+    return ISOR_PURE, (1.0 if ratio > 1 / ISOR_FAR else 1 / ISOR_REF)
 
 
 def isor_template(f_1: np.ndarray, ratio_1: float, f_2: np.ndarray, ratio_2: float) -> np.ndarray:
@@ -219,27 +273,40 @@ def isor_perturbed_fraction(wvl: np.ndarray, flux: np.ndarray, fit1: float, fit2
                             window: float) -> float:
     """NEW (1.9.0): fraction of the minor isotope of an ISOR line with other atmospheric parameters (param1), from
     two K2 synthetics: at the ratio of the nominal best fit and, for dF/dx, without the minor isotope or (ratio
-    above ISOR_FAR) at the ratio ISOR_REF."""
+    above ISOR_FAR) at the ratio ISOR_REF. NEW (1.9.3): below 1, without the lighter isotope or (ratio below
+    1 / ISOR_FAR) at the ratio 1 / ISOR_REF."""
     region = (wvl >= fit1) & (wvl <= fit2)
-    other = ISOR_REF if ratio > ISOR_FAR else ISOR_NONE
+    if ratio >= 1:
+        other = ISOR_REF if ratio > ISOR_FAR else ISOR_NONE
+    else:
+        other = 1 / ISOR_REF if ratio < 1 / ISOR_FAR else ISOR_PURE
     f_ratio, f_other = (to_pixels(wvl[region], w, convolve_gauss2(w, f, int(param1['res'])))
                         for w, f in (autok(param1, ratio, window), autok(param1, other, window)))
     d = isor_template(f_ratio, ratio, f_other, other)
     return float(isor_fraction(ratio) + np.sum((flux[region] - f_ratio) * d) / np.sum(d ** 2))
 
 
+def _limit_value(ratio: float, up: bool) -> float:
+    """NEW (1.9.3): a limit of the isotopic ratio, rounded up or down to the step 1 (0.1 below 10, 0.01 below 1, 0.001
+    below 0.1)."""
+    decimals = 0 if ratio >= 10 else 1 if ratio >= 1 else 2 if ratio >= 0.1 else 3
+    scaled = ratio * 10 ** decimals
+    return float(round((np.ceil(scaled - 1e-6) if up else np.floor(scaled + 1e-6)) / 10 ** decimals, 3))
+
+
 def isor_limit(ratio: float, x: float, sigma_x: float, nsig: float) -> tuple[str, float]:
     """NEW (1.8.0): result of an ISOR line from the fraction of the minor isotope x and its error
     (isor_sensitivity):
-      'LL'  the minor isotope is not detected (x < nsig sigma_x): the ratio is larger than
+      'LL'  the minor (heavier) isotope is not detected (x < nsig sigma_x): the ratio is larger than
             1 / (max(x, 0) + nsig sigma_x) - 1 (rounded down); a line whose limit is below 1 does not
             constrain the ratio and is rejected (ISOR_REJECTED);
-      'UL'  detected, with the chi2 minimum at the lowest ratio (1), where the fit stops: the ratio is
-            smaller than 1 / (x - nsig sigma_x) - 1 (rounded up, at least 1);
-      'D'   detected: the ratio of the chi2 minimum.
+      'UL'  the lighter isotope is not detected (1 - x < nsig sigma_x): with y = max(1 - x, 0) + nsig sigma_x, the
+            ratio is smaller than y / (1 - y) (rounded up);
+      'D'   both detected: the ratio of the chi2 minimum.
     Before, the ratio of the chi2 minimum was always given as a measurement: it followed the noise
     when the lines of the minor isotope were below it, and was 1 when the observed line was stronger
-    than all the synthetics.
+    than all the synthetics. CHANGED (1.9.3): the search goes below 1 (6Li/7Li, 151Eu/153Eu); before, it stopped there
+    and every line at the ratio 1 was an upper limit.
 
     Returns:
         (limit, value); ('D', ratio) with nsig = 0 (ISOR_NSIG) or without the sensitivity.
@@ -248,9 +315,10 @@ def isor_limit(ratio: float, x: float, sigma_x: float, nsig: float) -> tuple[str
         return 'D', ratio
     if x < nsig * sigma_x:
         x_hi = max(x, 0.0) + nsig * sigma_x
-        return 'LL', (float(np.floor(1.0 / x_hi - 1.0)) if x_hi < 0.5 else ISOR_REJECTED)
-    if ratio <= 1:
-        return 'UL', float(max(1.0, np.ceil(1.0 / (x - nsig * sigma_x) - 1.0)))
+        return 'LL', (_limit_value(1.0 / x_hi - 1.0, up=False) if x_hi < 0.5 else ISOR_REJECTED)
+    if 1 - x < nsig * sigma_x:
+        y_hi = max(1.0 - x, 0.0) + nsig * sigma_x
+        return 'UL', (_limit_value(y_hi / (1.0 - y_hi), up=True) if y_hi < 1 else ISOR_REJECTED)
     return 'D', ratio
 
 
@@ -603,18 +671,37 @@ def _clipped_snr(flux: np.ndarray) -> float:
     return float(np.mean(sel) / np.std(sel))
 
 
+def _snr_from_synthetic(wave: np.ndarray, flux: np.ndarray, wl_syn: np.ndarray, fl_syn: np.ndarray) -> float:
+    """NEW (1.9.3): SNR (der_snr) of the pixels covered by the synthetic wl_syn, fl_syn (the best fit) where it is
+    above SNR_LEVEL, i.e. without lines (groups of at least 5 pixels); if they give fewer than
+    MIN_SNR_DIFFS second differences (low resolution, crowded spectra), of the residuals observed - synthetic of all the
+    pixels. NaN if there are too few pixels."""
+    inside = (wave >= wl_syn[0]) & (wave <= wl_syn[-1])
+    if np.count_nonzero(inside) < 5:
+        return float('nan')
+    f, model = flux[inside], np.interp(wave[inside], wl_syn, fl_syn)
+    groups = np.split(np.arange(f.size), np.flatnonzero(np.diff(model > SNR_LEVEL)) + 1)
+    segments = [f[g] for g in groups if g.size >= 5 and model[g[0]] > SNR_LEVEL]
+    if sum(seg.size - 4 for seg in segments) >= MIN_SNR_DIFFS:
+        return der_snr(segments)
+    return der_snr([f - model + 1.0])
+
+
 def _estimate_snr(wave: np.ndarray, flux: np.ndarray, line: float,
-                  wv_left: Sequence[float], wv_right: Sequence[float]) -> float:
-    """SNR within +-20 A of the line.
+                  wv_left: Sequence[float], wv_right: Sequence[float],
+                  wl_syn: np.ndarray | None = None, fl_syn: np.ndarray | None = None) -> float:
+    """SNR near the line (within +-20 A).
 
     NORM = 2: DER_SNR (der_snr) of the pixels inside the continuum windows, each window a separate
     segment (FIX: before, mean/std of the window pixels, 3-sigma-clipped in 1.5.0: a smooth
     structure in a window, such as a weak line or a wave of the normalization, still gave a much
     lower SNR, e.g. 9.5 instead of ~85, hence wrong sigma_fit and Monte Carlo errors). If the
-    windows give fewer than MIN_DER_PIXELS differences: mean/std of their clipped pixels. If no
-    window pixel is within +-20 A, and for NORM != 2 (before: mean/std of the clipped flux, lowered
-    by the lines): DER_SNR of the flux within +-20 A, or mean/std of the clipped flux if too few
-    pixels. NaN if none can be computed.
+    windows give fewer than MIN_DER_PIXELS differences: mean/std of their clipped pixels.
+    If no window pixel is within +-20 A, and for NORM != 2: the pixels without lines in the synthetic (_snr_from_synthetic).
+    FIX (1.9.3): before, DER_SNR of all the pixels within +-20 A, where the lines count as noise: at high SNR and
+    resolution the SNR was 0.3-0.9 of the true one, and the errors (SIGFIT, Monte Carlo, ISOR) too large by the
+    same factor. This is still used if the synthetic is not given or covers too few pixels (or mean/std of the clipped
+    flux). NaN if none can be computed.
 
     Args:
         wave: Observed wavelengths [A].
@@ -622,6 +709,7 @@ def _estimate_snr(wave: np.ndarray, flux: np.ndarray, line: float,
         line: Wavelength of the line [A].
         wv_left: Left edges of the continuum windows (NORM = 2).
         wv_right: Right edges of the continuum windows (NORM = 2).
+        wl_syn, fl_syn: Best-fit synthetic near the line.
 
     Returns:
         The signal-to-noise ratio, or NaN if it cannot be estimated.
@@ -637,6 +725,10 @@ def _estimate_snr(wave: np.ndarray, flux: np.ndarray, line: float,
             if np.isfinite(snr):
                 return snr
         warnings.warn(f'no continuum window within +-20 A of {line:.3f}: SNR from the flux within +-20 A', stacklevel=2)
+    if wl_syn is not None and len(wl_syn) > 1:
+        snr = _snr_from_synthetic(wave, flux, np.asarray(wl_syn, dtype=float), np.asarray(fl_syn, dtype=float))
+        if np.isfinite(snr):
+            return snr
     snr = der_snr([flux[near]])
     return snr if np.isfinite(snr) else _clipped_snr(flux[near])
 
@@ -678,10 +770,7 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     ss_fitx = to_pixels(fitx, wl_syn, np.array([getattr(f, 'value', f) for f in fl_syn_br]))
     chis = np.sum((fity - ss_fitx) ** 2 / ss_fitx, axis=1)
     minind = np.argmin(chis)
-    abu_fin = np.round(abu[minind], 2)
-
-    ddif = np.abs(abu - abu_fin)
-    mindif = np.argmin(ddif)
+    mindif = minind
     last_ind = len(abu) - 1
     ind1 = min(mindif + 1, last_ind)
     ind2 = max(mindif - 1, 0)
@@ -691,15 +780,17 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     if type_abu != 'ISOR':
         abu3 = np.arange(abu[ind2], abu[ind1], 0.01)
     elif type_abu == 'ISOR':
-        abu3 = np.arange(abu[ind2], abu[ind1]+1, 1)
+        abu3 = isor_fine_grid(abu[ind2], abu[ind1])
 
     ### determination of the abundance from the 3 synthetic spectra
     # SPEED: vectorized: the synthetics are first resampled on the observed pixels, then interpolated
     # in abundance.
-    grid_fitx = interp_in_abundance(abu3, abu, ss_fitx, kind)
+    # FIX (1.9.3): at least MIN_FLUX: the interpolated flux of a very strong band can be zero or negative, and the chi2 was
+    # negative there (a false minimum)
+    grid_fitx = np.maximum(interp_in_abundance(abu3, abu, ss_fitx, kind), MIN_FLUX)
     chis = np.sum((fity - grid_fitx) ** 2 / grid_fitx, axis=1)
     minind = np.argmin(chis)
-    abu_fin = np.round(abu3[minind], 2)
+    abu_fin = np.round(abu3[minind], 2 if type_abu != 'ISOR' else 4)
 
     ### creation of the interpolated spectrum corresponding to the final abundance
     if fit11 is not None:
@@ -723,14 +814,14 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
 
 
     # estimate of SNR around each line
-    SNR = _estimate_snr(spec.spectral_axis.value, spec.flux.value, line, wv_left, wv_right)
+    SNR = _estimate_snr(spec.spectral_axis.value, spec.flux.value, line, wv_left, wv_right, wl_syn2, fake)
 
     if ans != 'y':
         print('')
         if type_abu != 'ISOR':
             print(f'A({elem}) = {abu_fin:.2f}')
         elif type_abu == 'ISOR':
-            print(f'Isotopic ratio ({elem}) = {abu_fin:.0f}')
+            print(f'Isotopic ratio ({elem}) = {isor_text(abu_fin)}')
 
         if ans == init_ans: print('SNR = %.0f' % SNR)
 
@@ -804,31 +895,30 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
             wl_syn = wl_syn_tmp.value
             # synthetics around the best fit: (abundance, wavelength, flux), for the chi2 plot below
             around_best = [(abu_fin - 0.2, wl_syn1, syn1), (abu_fin, wl_best, fl_best), (abu_fin + 0.2, wl_syn_tmp, syn2)]
-            step_plot = 0.01
         elif type_abu == 'ISOR':
-            delta_tmp = abu_fin + 5
-            wl_syn1, syn1 = autok(param1, delta_tmp, window)
+            # NEW (1.9.3): isor_around (before: -+ 5, not below 1)
+            low, high = isor_around(abu_fin)
+            wl_syn1, syn1 = autok(param1, high, window)
             syn1 = convolve_gauss2(wl_syn1, syn1, int(param1['res']))
 
-            delta_tmp = max(abu_fin - 5, 1)
-            wl_syn_tmp, syn2 = autok(param1, delta_tmp, window)
+            wl_syn_tmp, syn2 = autok(param1, low, window)
             syn2 = convolve_gauss2(wl_syn_tmp, syn2, int(param1['res']))
 
             wl_syn = wl_syn_tmp.value
-            around_best = [(max(abu_fin - 5, 1), wl_syn_tmp, syn2), (abu_fin, wl_best, fl_best), (abu_fin + 5, wl_syn1, syn1)]
-            step_plot = 1
+            around_best = [(low, wl_syn_tmp, syn2), (abu_fin, wl_best, fl_best), (high, wl_syn1, syn1)]
 
         # FIX (plot only): the chi2 panel must match the synthetics shown at +-0.2 dex (ISOR: +-5).
         # The chi2 is recomputed from these three K2 synthetics, interpolated in abundance as in the fit;
         # the abundance found (abu_fin) does not change. Before, the panel kept the range of the 3
         # synthetics of the fit, so the minimum could appear at its edge.
         levels = {}
-        for a, w, f in around_best:     # distinct abundances (ISOR: the lower one cannot go below 1)
+        for a, w, f in around_best:     # distinct abundances (ISOR: the lowest ratio is ISOR_PURE)
             levels.setdefault(round(float(a), 6), (w, f))
         abu_levels = np.array(sorted(levels))
         if len(abu_levels) >= 2:
             ss_plot = np.array([to_pixels(fitx, *levels[a]) for a in abu_levels])
-            abu3_plot = np.round(np.arange(abu_levels[0], abu_levels[-1] + step_plot / 2, step_plot), 2)
+            abu3_plot = (np.round(np.arange(abu_levels[0], abu_levels[-1] + 0.005, 0.01), 2) if type_abu != 'ISOR'
+                         else isor_fine_grid(abu_levels[0], abu_levels[-1]))
             grid_plot = interp_in_abundance(abu3_plot, abu_levels, ss_plot, kind)
             chis_plot = np.sum((fity - grid_plot) ** 2 / grid_plot, axis=1)
 
@@ -859,17 +949,18 @@ def abu_determination(spec, fit1, fit2, wl_syn, fl_syn_br, abu, line, elem, ans,
     q_fit = fit_quality(fity, to_pixels(fitx, wl_syn2, fake), SNR) if type_abu != 'ISOR' else MISSING_Q
 
     ### NEW (1.8.0): sensitivity of an ISOR line to the minor isotope (isor_sensitivity), from two more
-    ### K2 synthetics, without the minor isotope and at the ratio ISOR_REF; only for the final fit.
+    ### K2 synthetics, without the minor isotope and at the ratio ISOR_REF (isor_template_ratios); only for the final fit.
     ### CHANGED (1.9.0): its error also from the residuals of the best fit in the window of the line.
     isor_x = isor_ex = np.nan
     if type_abu == 'ISOR' and do_best:
+        r_none, r_ref = isor_template_ratios(abu_fin)
         f_none, f_ref = (to_pixels(fitx, w, convolve_gauss2(w, f, int(param1['res'])))
-                         for w, f in (autok(param1, ISOR_NONE, window), autok(param1, ISOR_REF, window)))
+                         for w, f in (autok(param1, r_none, window), autok(param1, r_ref, window)))
         wave_obs = norm_dop2.spectral_axis.value
         near = ((wave_obs >= min(max(line - window / 2, wl_syn2[0]) + ISOR_EDGE, fitx[0]))
                 & (wave_obs <= max(min(line + window / 2, wl_syn2[-1]) - ISOR_EDGE, fitx[-1])))
         isor_x, isor_ex = isor_sensitivity(norm_dop2.flux.value[near], to_pixels(wave_obs[near], wl_syn2, fake), abu_fin,
-                                           isor_template(f_none, ISOR_NONE, f_ref, ISOR_REF),
+                                           isor_template(f_none, r_none, f_ref, r_ref),
                                            int(np.searchsorted(wave_obs[near], fitx[0])), SNR)
 
     ### NEW (1.7.0): inputs of the Monte Carlo (abu_mc_line): the observed pixels of the chi2
@@ -939,9 +1030,9 @@ def continuum_sigma(wvl: np.ndarray, line: float, snr: float, wv_left: Sequence[
     """NEW (1.7.0): relative error of the continuum level at the line due to the noise of the pixels
     used by the normalization (cfg.type_norm), for the Monte Carlo error (abu_mc_line).
 
-    NORM = 2 (norm2): the continuum at the line is a linear combination (linear or cubic
-    interpolation) of the mean fluxes m_k of the continuum windows, each with error 1/(SNR sqrt(N_k));
-    the weights are the interpolation of unit vectors, so the error is exact.
+    NORM = 2 (norm2): the continuum at the line is a linear combination of the mean fluxes of the continuum
+    windows, each with error 1/(SNR sqrt(N_k)), with the weights of normalization.continuum_weights, so
+    the error is exact.
     NORM = 1 (norm1): the median of the observed flux at the continuum points of the synthetic
     (wl_syn, fl_syn within +-window/2), sqrt(pi/2)/(SNR sqrt(N)) with N the observed pixels next to
     them. NORM = 0: the continuum is not known, 0.
@@ -961,19 +1052,11 @@ def continuum_sigma(wvl: np.ndarray, line: float, snr: float, wv_left: Sequence[
         return 0.0
     wvl = np.asarray(wvl, dtype=float)
     if cfg.type_norm == 2:
-        centres, counts = [], []
-        for left, right in zip(wv_left, wv_right):
-            inside = (wvl >= left) & (wvl <= right)
-            if np.any(inside):
-                centres.append(float(np.mean(wvl[inside])))
-                counts.append(int(inside.sum()))
-        centres, idx = np.unique(centres, return_index=True)
-        counts = np.asarray(counts, dtype=float)[idx]
+        centres, n_pix = window_means(wv_left, wv_right, wvl)
         if centres.size < 2:
             return 0.0
-        kind = 'linear' if centres.size < 4 else 'cubic'
-        weights = interp1d(centres, np.eye(centres.size), kind=kind, axis=0, fill_value='extrapolate')(line)
-        return float(np.sqrt(np.sum(weights ** 2 / counts)) / snr)
+        weights = continuum_weights(centres, n_pix, np.array([line]))[0]
+        return float(np.sqrt(np.sum(weights ** 2 / n_pix)) / snr)
     if cfg.type_norm == 1 and wl_syn is not None and fl_syn is not None:
         wl_syn, fl_syn = np.asarray(wl_syn, dtype=float), np.asarray(fl_syn, dtype=float)
         near = np.abs(wl_syn - line) <= window / 2

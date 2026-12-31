@@ -104,7 +104,7 @@ WVL = np.arange(6000.0, 6100.0, 0.05)               # observed pixels of the con
 @pytest.mark.parametrize('norm', [2], indirect=True)
 @pytest.mark.parametrize('left', [[6010.0, 6070.0], [6005.0, 6020.0, 6045.0, 6070.0, 6090.0]])
 def test_continuum_error_of_norm2_matches_a_simulation(norm, left):
-    # NORM = 2: windows of 2 A (40 pixels); continuum at the line 6050.0 from 2 windows (linear) or 5 (cubic)
+    # NORM = 2: windows of 2 A (40 pixels); continuum at the line 6050.0 from 2 or 5 windows
     left = np.array(left)
     right = left + 2.0
     snr = 100.0

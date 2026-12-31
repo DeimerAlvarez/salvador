@@ -23,11 +23,12 @@ from pypdf import PdfWriter
 from . import __version__
 from .config import WORK_DIR, c, cfg, configure_warnings, path_tmp, patterns_to_delete, plt, select_backend
 from .elements import abundance_variation, define_abu0, get_element_symbol, solar_table_path, strip_ion, symbol_map
+from .fitting import isor_text
 from .fit_files import (FIT_COLS, add_errors_to_file, append_flag_column, check_if_has_data, count_header_cols,
                         fit_file_header, read_fit_file)
 from .k2_interface import K2_FORMAT_MESSAGE, K2FormatError, autok, check_k2_linelist, check_synth_out_linelists, cleanup_linelist_cut
 from .line_analysis import ABU_KEYS, measure_line
-from .normalization import find_clipped_regions, load_cw_regions
+from .normalization import CONT_FAR, find_clipped_regions, load_cw_regions
 from .parallel import cleanup_parallel_work, ensure_models, init_parallel_worker, parallel_available
 from .plotting import fe_diagnostic_plot
 from .rotation import check_rotat_settings
@@ -70,13 +71,19 @@ def analyse_line(task):
 
 def _norm2_window_warning(line: float, w_left: np.ndarray, w_right: np.ndarray) -> None:
     """NORM = 2: warn when all the continuum windows within +-50 A are on one side of the line,
-    so that the continuum at the line is extrapolated."""
+    so that the continuum at the line is extrapolated; NEW (1.9.3) also when the nearest window is farther than
+    CONT_FAR from the line."""
     if len(w_left) == 0:
         return
     for side, present in (('left', np.any(np.asarray(w_left) < line)), ('right', np.any(np.asarray(w_right) > line))):
         if not present:
             print(f'WARNING: line {line:.3f}: no continuum window within 50 A on the {side} side of the line: '
                   f'the continuum at the line is extrapolated')
+    left, right = np.asarray(w_left, dtype=float), np.asarray(w_right, dtype=float)
+    nearest = float(np.min(np.maximum(np.maximum(left - line, line - right), 0.0)))
+    if nearest > CONT_FAR:
+        print(f'WARNING: line {line:.3f}: the nearest continuum window is {nearest:.0f} A away: the continuum at the line is uncertain '
+              f'(add windows near the line)')
 
 
 def _analyse_line(task):
@@ -106,6 +113,8 @@ def _analyse_line(task):
         reason = 'the resolution (fourth column of the linelist) must be a positive number'
     elif tana == 'ABU2' and not any(float(entry[1]) == line for entry in S['edges_abu2']):
         reason = 'ABU2 needs 9 columns (the second pair of edges)'
+    elif tana == 'ISOR' and delta <= 0:       # CHECK (1.9.3): before, K2 ignored the row of the ratio
+        reason = f'the starting isotopic ratio (last column of the linelist) must be positive (found {delta:g})'
     else:
         reason = None
     if reason:
@@ -158,7 +167,8 @@ def _analyse_line(task):
         wind_l, wind_r = wv_l, wv_r
 
         wv_l1, wv_r1 = None, None
-        edges = [entry for entry in S['edges_abu2'] if float(entry[1]) == line]
+        # FIX (1.9.3): of the first row with this wavelength, the one analysed (before, of the last one)
+        edges = [entry for entry in S['edges_abu2'] if entry[0] == 'ABU2' and float(entry[1]) == line][:1]
         for entry in edges:
             wv_r1 = float(entry[-1])
             wv_l1 = float(entry[-2])
@@ -169,7 +179,7 @@ def _analyse_line(task):
     elif tana == 'ROTAT':
         # optional columns of the linelist: initial absolute abundance, +- range of the abundance,
         # minimum and maximum rotation. Without them the input.salvador values (or defaults) are used.
-        for entry in [r for r in S['rows_rotat'] if float(r[1]) == line]:
+        for entry in [r for r in S['rows_rotat'] if float(r[1]) == line][:1]:
             arg_extra['abu_init'] = float(entry[-4])
             arg_extra['abu_span'] = float(entry[-3])
             arg_extra['rot_min'] = float(entry[-2])
@@ -229,6 +239,12 @@ def _analyse_line(task):
         slope = results.get('slope', 99.999)
         sigma_fit = results.get('sigma_fit', 99.999)
         q_fit = results.get('q_fit', 99.99)
+        # FIX (1.9.3): a line that is not in the linelists of K2 (wrong wavelength or element) is rejected. Before, the abundance of
+        # whatever is in the fit region was used, without the selections, which need the EW
+        if Abu != 99.99 and ans == 'y' and cfg.grid == 'n' and tana in ('ABU', 'ABU_GF', 'ABUF') and (ew == 99.99 or not np.isfinite(ew)):
+            print(f'Line {line:.3f}: K2 gives no equivalent width for {elem} ({nelem:.2f}) at this wavelength: the line is not in the '
+                  'linelists of linelist.xkur (wrong wavelength or element code?), or K2 failed (see above): line rejected (flag -3)')
+            Abu = emc = 99.99
         rec.update(Abu=Abu, ew=ew, emc=emc, EP=EP, loggf=loggf, slope=slope, sigma_fit=sigma_fit, q_fit=q_fit,
                    ewr=reduced_ew(ew, line), isor_x=results.get('isor_x', np.nan), isor_ex=results.get('isor_ex', np.nan))
 
@@ -249,7 +265,7 @@ def _analyse_line(task):
             elif q_available(q_fit) and q_fit > Q_WARN:
                 print(f'Warning: line {line:.3f}: the best fit does not reproduce the profile (Q = {q_fit:.2f}): see the plot')
             if flag_ew == FLAG_SIGMA:
-                print(f'Line {line:.3f}: error from the noise of the profile {sigma_fit:.3f} > SIGMA_FIT_MAX = {sigma_max:.2f} dex: '
+                print(f'Line {line:.3f}: error from the noise of the profile {sigma_fit:.3f} > SIGMA_FIT_MAX = {sigma_max:g} dex: '
                       'not used for the abundances (flag -5)')
             if sigma_max is not None and not sigma_available(sigma_fit):
                 print(f'Note: line {line:.3f}: no error from the noise of the profile (SNR not measured): SIGMA_FIT_MAX not used for this line')
@@ -490,9 +506,10 @@ def _plot_wavelength(filename: str) -> float:
 
 
 def _isor_txt(value: float, width: int) -> str:
-    """A value of the _isor.fit file: integer, or 99.99 (not measured). FIX: 99.99 was written with
-    0 decimals, i.e. as 100, and a rejected line entered the mean isotopic ratio as 100."""
-    return f"{'99.99':>{width}}" if value == 99.99 else f"{value:>{width}.0f}"
+    """An isotopic ratio or its error in the output files, or 99.99 (not measured). FIX: 99.99 was written with
+    0 decimals, i.e. as 100, and a rejected line entered the mean isotopic ratio as 100. FIX (1.9.3): 2 decimals below 10
+    (isor_text); before, always an integer: e.g. 6 +- 0 for 6.07 +- 0.21."""
+    return f"{'99.99' if value == 99.99 else isor_text(value):>{width}}"
 
 
 def _fraction_txt(value: float) -> str:
@@ -744,12 +761,12 @@ def run() -> None:
             f.write('#   FLAG = -3  (REJ. ISOR, or a lower limit below 1)\n')
             # NEW (1.8.0): limits (ISOR_NSIG)
             f.write('#   FLAG = -7  (LOWER LIMIT: minor isotope not detected; ISOR = limit)\n')
-            f.write('#   FLAG = -8  (UPPER LIMIT: chi2 minimum at the ratio 1; ISOR = limit)\n')
+            f.write('#   FLAG = -8  (UPPER LIMIT: lighter isotope not detected; ISOR = limit)\n')
             f.write('#' + '-'*39 + '\n')
             if cfg.grid == 'y':
                 f.write('#SPECTRUM                           LINE   ELEM   ISOR    eMC\n')
             else:       # NEW (1.9.0)
-                f.write('#   X = fraction of the minor isotope, 1/(ratio + 1), and its error (used for the ratio of the star, also when\n')
+                f.write('#   X = fraction of the minor (heavier) isotope, 1/(ratio + 1), and its error (used for the ratio of the star, also when\n')
                 f.write('#       the line gives a limit); dX = its changes with the parameters; eISOR = eX / X^2; 99.9999 = not available\n')
                 f.write('#SPECTRUM                           LINE   ELEM   ISOR  eISOR        X       eX\n')
 
@@ -963,8 +980,8 @@ def run() -> None:
                 for nel in other_nelems:
                     star = isor_star_ratio(nelem, fractions['x'], fractions['ex'], nel, cfg.isor_nsig, x_errors)
                     flag_line_isor[(nelem == nel) & (flag_line_isor == 0) & np.isfinite(fractions['ex'])] = 1
-                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {star['n']:>5}  {_isor_txt(star['ratio'], 5)}  {star['e_tot']:>5.0f}  "
-                                          f"{star['e_int']:>5.0f}  {star['e_param']:>5.0f}  {star['lim']:>3}  "
+                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {star['n']:>5}  {_isor_txt(star['ratio'], 5)}  {_isor_txt(star['e_tot'], 5)}  "
+                                          f"{_isor_txt(star['e_int'], 5)}  {_isor_txt(star['e_param'], 5)}  {star['lim']:>3}  "
                                           + '  '.join(_fraction_txt(star[k]) for k in ('x', 'ex')))
 
             # --- Grid mode, case with parameter errors ---
@@ -978,7 +995,7 @@ def run() -> None:
                     lim, mean = ('D', mean) if nlin > 0 else ('-', 99.99)
                     # FIX: append moved inside the loop (before, only the last species was written)
                     # FIX (1.8.0): a missing ratio as 99.99 (_isor_txt; before, written as 100)
-                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}  {lim:>3}  99.9999  99.9999")
+                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {_isor_txt(sigma, 5)}  {_isor_txt(s_int, 5)}  {_isor_txt(s_param, 5)}  {lim:>3}  99.9999  99.9999")
 
             # --- Case without parameter errors ---
             else:
@@ -986,7 +1003,7 @@ def run() -> None:
                     nlin, mean, sigma, flag_line_isor, s_param, s_int = extract_abu_isor(nelem, abu, abu_mc, nel, flag_line_isor)
                     lim, mean = ('D', mean) if nlin > 0 else ('-', 99.99)
                     # FIX: append moved inside the loop (before, only the last species was written)
-                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {sigma:>5.0f}  {s_int:>5.0f}  {s_param:>5.0f}  {lim:>3}  99.9999  99.9999")
+                    lines_to_write.append(f"{ID:<30}  {nel:>5.2f}  {nlin:>5}  {_isor_txt(mean, 5)}  {_isor_txt(sigma, 5)}  {_isor_txt(s_int, 5)}  {_isor_txt(s_param, 5)}  {lim:>3}  99.9999  99.9999")
 
             # Write all the generated lines to the final file in ONE operation.
             with open('abundance_final_isor.txt', 'a+') as f:

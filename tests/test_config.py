@@ -21,7 +21,6 @@ def test_defaults(tmp_path):
     assert (config.input_stars, config.type_norm, config.window, config.inter, config.sclip) == ('lista.stars', 2, 5, 'n', 3.0)
     assert config.grid == 'n' and config.path_syn is None
     assert config.solar_ref == 2 and config.nproc == 1 and config.calc_best == 'y'
-    assert config.limit_iter == 11            # LIMIT_ABU = 3 dex
 
 
 def test_optional_keywords_and_conversions(tmp_path):

@@ -8,6 +8,7 @@ from astropy.stats import mad_std
 from astropy.stats import sigma_clip
 
 from .config import cfg
+from .fitting import ISOR_REJECTED, isor_limit
 from .elements import abu_absolute, abundance_link, get_element_symbol, model_abundances, strip_ion, symbol_map
 
 MISSING = 99.99     # value not available (in the .fit files and in the results)
@@ -19,7 +20,7 @@ MISSING_SIGMA = 99.999      # profile error not available (no SNR, no synthetics
 FLAG_Q = -6        # NEW (1.6.0): rejected by the quality of the fit (Q_MAX)
 MISSING_Q = 99.99  # fit-quality ratio not available (no SNR, isotopic ratios)
 FLAG_ISOR_LL = -7  # NEW (1.8.0): ISOR, lower limit: minor isotope not detected (fitting.isor_limit)
-FLAG_ISOR_UL = -8  # NEW (1.8.0): ISOR, upper limit: chi2 minimum at the ratio 1 (fitting.isor_limit)
+FLAG_ISOR_UL = -8  # NEW (1.8.0): ISOR, upper limit: lighter isotope not detected (fitting.isor_limit)
 SATURATION_SLOPE = 0.35     # NEW: COG slope that separates the saturated lines in saturation_check
 # NEW (1.7.2): passes of the sigma-clipping of the line abundances (SCLIP). One pass: the median and
 # the MAD are already robust to the outliers, and each further pass computes the MAD without the tails
@@ -27,6 +28,7 @@ SATURATION_SLOPE = 0.35     # NEW: COG slope that separates the saturated lines 
 # the astropy default; at SCLIP = 2 about 5 of 60 Gaussian lines instead of 3)
 SCLIP_PASSES = 1
 # NEW (1.9.0): error of the mean of the species with few lines (_clip_and_average)
+CLIP_FLOOR = 0.5    # NEW (1.9.3): the dispersion of the clipping is at least this fraction of the scatter of Fe I
 FEW_LINES = 3       # up to this number of lines, the scatter of the lines is not smaller than that of Fe I
 FE_LINES_MIN = 10   # smallest number of Fe I lines to use their scatter
 
@@ -207,8 +209,9 @@ def _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors=None, sele
     """Common core of extract_abu_fe, extract_abu and extract_abu_isor (grid mode).
 
     Selects the valid lines of the species nel (abundance != 99.99 and flag select_flag), sigma-clips
-    them if clip (median and MAD, SCLIP sigma, SCLIP_PASSES pass; only with 3 or more lines and a non-zero dispersion)
-    and sets flag 1, in place, for the lines used. Returns None if there are no valid lines, otherwise a dict:
+    them if clip (median and MAD, SCLIP sigma, SCLIP_PASSES pass; only with 3 or more lines and a non-zero dispersion;
+    FIX (1.9.3): the dispersion is at least CLIP_FLOOR sd_ref: the MAD of a few lines is often much smaller than their
+    scatter, and good lines were rejected, one star out of three with 3 lines and SCLIP = 3) and sets flag 1, in place, for the lines used. Returns None if there are no valid lines, otherwise a dict:
       n       number of lines used
       mean    mean of the (absolute) values of the lines used
       stat    statistical error: the MC error for one line, std/sqrt(n) for more lines. NEW (1.9.0): with
@@ -235,9 +238,15 @@ def _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors=None, sele
 
     clip_mask = np.ones(nlin, dtype=bool)
     if clip and nlin >= 3:
-        disp = mad_std(abu_elem)
+        floor = CLIP_FLOOR * sd_ref if sd_ref is not None else 0.0
+
+        def dispersion(values, axis=None):
+            """MAD (as a standard deviation), not smaller than the floor."""
+            return np.maximum(mad_std(values, axis=axis), floor)
+
+        disp = dispersion(abu_elem)
         if np.isfinite(disp) and disp > 0.0:
-            clipped_abu = sigma_clip(abu_elem, sigma=cfg.sclip, maxiters=SCLIP_PASSES, cenfunc='median', stdfunc=mad_std)
+            clipped_abu = sigma_clip(abu_elem, sigma=cfg.sclip, maxiters=SCLIP_PASSES, cenfunc='median', stdfunc=dispersion)
             if clipped_abu.count() > 0:
                 clip_mask = ~clipped_abu.mask
                 nlin = clipped_abu.count()
@@ -335,7 +344,7 @@ def extract_abu(nelem, abu, abu_mc, nel, feh, flag_abu, s_stat_Fe, param_errors=
 
 
 def extract_abu_isor(nelem, abu, abu_mc, nel, flag_abu, param_errors=None):
-    """Isotopic ratio of the species nel in grid mode (with K2: isor_star_ratio): mean and errors, rounded to integers.
+    """Isotopic ratio of the species nel in grid mode (with K2: isor_star_ratio): mean and errors, rounded to integers (2 decimals below 10).
     Returns (nlin, ratio, sigma_tot, flags, sigma_params, sigma_int); 999 marks missing errors."""
     full_error_mode = param_errors is not None
     res = _clip_and_average(nelem, abu, abu_mc, nel, flag_abu, param_errors if full_error_mode else None)
@@ -353,11 +362,11 @@ def extract_abu_isor(nelem, abu, abu_mc, nel, flag_abu, param_errors=None):
         sigma_params = 999
     sigma_int = sigma_stat_X
 
-    def to_int(value: float) -> int:
-        """Rounded half up; 999 if not available."""
-        return 999 if value == MISSING else int(np.floor(value + 0.5))
+    def to_ratio(value: float) -> float:
+        """Rounded half up (2 decimals below 10, NEW 1.9.3); 999 if not available."""
+        return 999 if value == MISSING else int(np.floor(value + 0.5)) if abs(value) >= 9.5 else round(float(value), 2)
 
-    return nlin, to_int(mean), to_int(final_sigma), flag_abu, to_int(sigma_params), to_int(sigma_int)
+    return nlin, to_ratio(mean), to_ratio(final_sigma), flag_abu, to_ratio(sigma_params), to_ratio(sigma_int)
 
 
 def isor_star_ratio(nelem, x, ex, nel, nsig, x_errors=None) -> dict:
@@ -366,9 +375,9 @@ def isor_star_ratio(nelem, x, ex, nel, nsig, x_errors=None) -> dict:
     of the lines with a detection, which neglected the other lines of the star.
 
     Weighted mean of x (weights 1/ex^2); its error, 1/sqrt(sum(1/ex^2)), is multiplied by sqrt(chi2/(n - 1))
-    when the lines differ by more than their errors. With x and its error s: ratio 1/x - 1 ('D') if x >= nsig s;
-    a lower limit 1/(max(x, 0) + nsig s) - 1 ('LL') otherwise; an upper limit 1/(x - nsig s) - 1 ('UL') if x > 0.5
-    (ratio below 1). '-' without lines, or with a lower limit below 1.
+    when the lines differ by more than their errors. With x and its error s: the ratio 1/x - 1 ('D'), a lower limit
+    ('LL') if x < nsig s or an upper limit ('UL') if 1 - x < nsig s, as for a line (fitting.isor_limit; CHANGED in 1.9.3:
+    before, an upper limit whenever the ratio was below 1). '-' without lines, or with a lower limit below 1.
 
     Args:
         nelem, x, ex: Species code, fraction and its error of each line (x, ex not finite: line not used).
@@ -398,14 +407,14 @@ def isor_star_ratio(nelem, x, ex, nel, nsig, x_errors=None) -> dict:
     # parameter errors requested but not available (K2 failed): total error not available, as for the abundances
     total = s if x_errors is None else float(np.hypot(s, s_param))
     out.update(x=mean, ex=total)
-    if mean < nsig * s or mean <= 0:
-        upper = max(mean, 0.0) + nsig * s
-        if 0 < upper < 0.5:
-            out.update(lim='LL', ratio=float(np.floor(1 / upper - 1)))
-    elif mean > 0.5:
-        out.update(lim='UL', ratio=float(max(1.0, np.ceil(1 / (mean - nsig * s) - 1))))
-    else:
-        out.update(lim='D', ratio=1 / mean - 1, e_tot=total / mean ** 2 if np.isfinite(total) else 999, e_int=s / mean ** 2,
+    if nsig <= 0 and not 0 < mean < 1:      # no ratio, and the limits are not used
+        return out
+    lim, ratio = isor_limit(1 / mean - 1 if mean > 0 else np.inf, mean, s, nsig)
+    if ratio == ISOR_REJECTED:
+        return out
+    out.update(lim=lim, ratio=ratio)
+    if lim == 'D':
+        out.update(e_tot=total / mean ** 2 if np.isfinite(total) else 999, e_int=s / mean ** 2,
                    e_param=s_param / mean ** 2 if np.isfinite(s_param) else 999)
     return out
 

@@ -319,6 +319,10 @@ def analysis_rotat(nelem, alpha, met, delta, elem, wvl, flux, line, window, para
         i_k, j_k = np.unravel_index(np.nanargmin(chi2(mock, fine_models)), chi2_fine.shape)
         mc_abu[k], mc_rot[k] = finer_abundances[i_k], rotations[j_k]
     err_abu, err_rot = (float(np.std(mc_abu)), float(np.std(mc_rot))) if n_mc > 1 else (0.0, 0.0)
+    # FIX (1.9.3): not smaller than the error due to the step of the grid. Before, with a ROT_STEP larger than the error all the
+    # simulations gave the same v sin i, and the error was 0
+    if n_mc > 1:
+        err_rot = max(err_rot, rot_step / np.sqrt(12))
 
     # NEW: systematic error due to the macroturbulence: v sin i of the best fits with vmac -/+ error
     # (abundance free on the coarse grid). v sin i and vmac are degenerate at these resolutions.

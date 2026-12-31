@@ -9,9 +9,9 @@ from .config import cfg, init_ans, path_plot_file, path_tmp
 from .elements import abu_absolute, define_abu0
 from .k2_interface import autok, eqw_k2
 from .spectra_io import readsyn
-from .normalization import find_clipped_regions, norm1, norm2, norm3
-from .fitting import (abu_determination, abu_mc_line, convolve_gauss, convolve_gauss2, isor_limit, isor_perturbed_fraction,
-                      isor_ratio_error, mc_seed, new_res_est, template_shift)
+from .normalization import find_clipped_regions, merge_windows, norm1, norm2, norm3
+from .fitting import (ISOR_RATIOS, abu_determination, abu_mc_line, convolve_gauss, convolve_gauss2, isor_first_grid, isor_limit,
+                      isor_next, isor_perturbed_fraction, isor_ratio_error, isor_text, mc_seed, new_res_est, template_shift)
 from .rotation import analysis_rotat
 from .plotting import NullPlotter, PlotManager
 
@@ -72,46 +72,15 @@ def _calculate_line_area(wave, flux, fit1, fit2):
     return trapezoid(absorption_depth, w_masked.value)
 
 
-def _isor_middle_ratio(delta: float, delta2: float, direction: int) -> float:
-    """Third isotopic ratio of the first grid of an ISOR line when the observed line is between the
-    synthetics of the ratios delta and delta2 (= delta - 20 direction, not below 5): delta - 10
-    direction, not below 7 (7 if delta2 = 5).
-
-    FIX: always different from delta. With the starting ratio 7 the grid was 7, 7, 5 and the fit
-    stopped with an error (two synthetics with the same ratio): now it is 7, 6, 5.
-
-    Args:
-        delta: Starting isotopic ratio (linelist).
-        delta2: Second isotopic ratio.
-        direction: 1 if the observed line is stronger than the synthetic of delta, -1 otherwise.
-    """
-    delta3 = max(delta - 10 * direction, 7)
-    if delta2 == 5:
-        delta3 = 7
-    if delta3 == delta:
-        delta3 = (delta + delta2) / 2
-    return delta3
-
-
-def _isor_at_lower_bound(direction: str, abu, tana: str) -> bool:
-    """True if a synthetic below the first one of the grid is needed ('down') and the first one has
-    the isotopic ratio 1, the lowest (ISOR). FIX: _update_grid_step computed it with the ratio 1
-    again, and the two synthetics with the same ratio stopped the fit with an error."""
-    return tana == 'ISOR' and direction == 'down' and abu[0] <= 1
-
-
 def _update_grid_step(direction, abu, delta_arr, fl_syn_br, param1, window, resol, tana, fl_syn_nb=None):
-    """Move the 3 synthetics of the fit by one step (0.2 dex; 10 for ISOR, not below 1) towards
-    higher ('up') or lower ('down') abundances: one new synthetic is computed and the one at the
-    other end is dropped. Also the unbroadened synthetics, if given (interactive mode)."""
-    if tana != 'ISOR':
-        step = 0.20
-    elif tana == 'ISOR':
-        step = 10
+    """Move the 3 synthetics of the fit by one step (0.2 dex; for ISOR the next ratio of the search, fitting.isor_next,
+    which must exist) towards higher ('up') or lower ('down') abundances: one new synthetic is computed and the one at
+    the other end is dropped. Also the unbroadened synthetics, if given (interactive mode)."""
+    step = 0.20
 
     if direction == 'up':
-        new_abu = abu[-1] + step
-        new_delta = delta_arr[-1] + step
+        new_abu = abu[-1] + step if tana != 'ISOR' else isor_next(abu[-1], 'up')
+        new_delta = delta_arr[-1] + step if tana != 'ISOR' else new_abu
 
         wl_syn, new_raw_spectrum = autok(param1, new_delta, window)
         new_fl_syn_br = convolve_gauss2(wl_syn, new_raw_spectrum, resol)
@@ -130,8 +99,7 @@ def _update_grid_step(direction, abu, delta_arr, fl_syn_br, param1, window, reso
             new_abu = abu[0] - step
             new_delta = delta_arr[0] - step
         elif tana == 'ISOR':
-            new_abu = max(abu[0] - step, 1)
-            new_delta = max(delta_arr[0] - step, 1)
+            new_abu = new_delta = isor_next(abu[0], 'down')
 
         wl_syn, new_raw_spectrum = autok(param1, new_delta, window)
         new_fl_syn_br = convolve_gauss2(wl_syn, new_raw_spectrum, resol)
@@ -148,6 +116,15 @@ def _update_grid_step(direction, abu, delta_arr, fl_syn_br, param1, window, reso
     if fl_syn_nb is not None:
         return abu, delta_arr, fl_syn_br, wl_syn, fl_syn_nb
     return abu, delta_arr, fl_syn_br, wl_syn
+
+def _direction_of_minimum(chi: np.ndarray) -> str | None:
+    """Side where new synthetics are needed: 'up' or 'down' if the chi2 minimum is at the last or the first abundance of the fine
+    grid, None if it is inside. FIX (1.9.3): from the position of the minimum. Before, from the slope of the chi2 at the
+    ends of the grid: with a chi2 that is not a simple parabola (molecular bands, blends) or flat at one end, the
+    synthetics were moved away from a minimum already found, then back, until the line was rejected as out of limit."""
+    k = int(np.argmin(chi))
+    return 'up' if k == len(chi) - 1 else 'down' if k == 0 else None
+
 
 def get_type_input(prompt, target_type, valid=None, hint='Insert a valid value.'):
     """Ask for a value until it can be converted to target_type (e.g. float) and, if valid (a
@@ -217,7 +194,7 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
     met = float(param1['met'])
     alpha = int(param1['alpha'])
     vt = float(param1['vt'])
-    resol = int(param1['res'])
+    resol = res_input = int(param1['res'])
     line = float(param1['line'])
     nelem = float(param1['nelem'])
     abu_var = str(param1['abu_var'])
@@ -276,8 +253,15 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
                 _norm2_syn_cache[norm2_key] = fl_syn_norm2
 
         flux = norm2(wv_left, wv_right, wvl, flux, fl_syn_norm2)
+        wvl_norm2 = wvl                 # wavelengths of fl_syn_norm2 (rest wavelengths, as the windows)
 
-    elif cfg.type_norm == 3:
+    def normalize_again():
+        """NEW (1.9.3): NORM = 2 with the current wavelengths and windows, times the factor of the command c."""
+        level = None if fl_syn_norm2 is None else np.interp(wvl, wvl_norm2, fl_syn_norm2)
+        return norm2(wv_left, wv_right, wvl, flux_orig, level) * cont_factor
+
+    cont_factor = 1.0                   # product of the factors of the command c
+    if cfg.type_norm == 3:
         param_tmp = (teff, logg, met, alpha, vt, resol, line, nelem, abu_var)
         wl_syn_tmp, fl_syn_tmp = autok(param_tmp, 0.0, window)
         fl_syn_tmp = convolve_gauss2(wl_syn_tmp, fl_syn_tmp, resol)
@@ -310,6 +294,11 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
                                 cfg.n_pix_rv * pixel_step, pixel_step)
             if rv.ok:
                 wvl = wvl - rv.shift
+                # FIX (1.9.3): the continuum windows are rest wavelengths: with the spectrum shifted they are on other
+                # pixels. Before, the normalization was that of the spectrum before the shift: with a shift of some
+                # pixels and narrow windows, lines entered them (e.g. -0.06 dex for a shift of 0.05 A)
+                if cfg.type_norm == 2:
+                    flux = normalize_again()
                 if cfg.verbose == 1:
                     print(f"Local RV correction of line {line}: shifted by {-rv.shift:.4f} A "
                           f"({-rv.shift / pixel_step:+.2f} +- {rv.error / pixel_step:.2f} pixels)\n")
@@ -321,6 +310,39 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
     if isor_ratio is not None:      # NEW (1.9.0)
         return {'isor_x': isor_perturbed_fraction(wvl, flux, fit1, fit2, isor_ratio, param1, window)}
 
+
+    def first_abundances():
+        """Abundances of the first three synthetics (delta and absolute) and the synthetics: on the side of delta
+        where the area of the line is reached, 0.0, 0.2 and 0.4 dex or 0.4, 0.6 and 0.8 dex from it."""
+        # 1. Calculate the area of the first synthetic spectrum.
+        wl_syn1, fl_syn1 = autok(param1, delta, window)
+        area_syn1 = _calculate_line_area(wl_syn1, fl_syn1, fit1, fit2)
+
+        # 2. Determine the direction of the abundance change needed.
+        #    direction = 1  --> need higher abundance
+        #    direction = -1 --> need lower abundance
+        direction = 1 if area_line > area_syn1 else -1
+
+        # 3. Calculate the second spectrum at a 0.4 dex step in the determined direction.
+        delta2 = delta + 0.4 * direction
+        wl_syn2, fl_syn2 = autok(param1, delta2, window)
+        area_syn2 = _calculate_line_area(wl_syn2, fl_syn2, fit1, fit2)
+
+        # 4. The true value is between delta and delta2 (then the midpoint), or beyond delta2 (two more spectra)
+        if (area_line - area_syn2) * direction < 0:
+            delta3 = delta + 0.2 * direction
+            deltas = [delta, delta3, delta2]
+            spectra = [fl_syn1, autok(param1, delta3, window)[1], fl_syn2]
+        else:
+            delta3, delta4 = delta + 0.6 * direction, delta + 0.8 * direction
+            fl_syn4 = autok(param1, delta4, window)[1]
+            deltas = [delta2, delta3, delta4]
+            spectra = [fl_syn2, autok(param1, delta3, window)[1], fl_syn4]
+
+        # 5. Sorted by abundance
+        order = np.argsort(deltas)
+        delta_arr = np.array(deltas)[order]
+        return delta_arr, abu0 + (delta_arr - delta), wl_syn1, [spectra[k] for k in order]
 
     ###  syn
     if cfg.grid == 'y':
@@ -336,82 +358,15 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             flux = norm1(wvl, flux, wl_syn.value, fl_syn_br[0].value)
 
     elif cfg.grid == 'n' and tana != 'ROTAT':
-        # 1. Calculate the area of the first synthetic spectrum.
-        wl_syn1, fl_syn1 = autok(param1, delta, window)
-        area_syn1 = _calculate_line_area(wl_syn1, fl_syn1, fit1, fit2)
-
-        # 2. Determine the direction of the abundance change needed.
-        #    direction = 1  --> need higher abundance
-        #    direction = -1 --> need lower abundance
-        direction = 1 if area_line > area_syn1 else -1
-
-        # 3. Calculate the second spectrum at a 0.4 dex step in the determined direction.
-        if tana != 'ISOR':
-            delta2 = delta + 0.4 * direction
-            wl_syn2, fl_syn2 = autok(param1, delta2, window)
-        elif tana == 'ISOR':
-            delta2 = delta - 20 * direction
-            delta2 = max(delta2, 5)
-            wl_syn2, fl_syn2 = autok(param1, delta2, window)
-
-        area_syn2 = _calculate_line_area(wl_syn2, fl_syn2, fit1, fit2)
-
-        # 4. Check for convergence. The condition is now generalized.
-        #    If direction=1, this is `area_line < area_syn2`.
-        #    If direction=-1, this is `area_line > area_syn2`.
-        has_converged = (area_line - area_syn2) * direction < 0
-        if has_converged:
-            # CONVERGED: The true value is between delta and delta2.
-            # Calculate the midpoint spectrum.
-            if tana != 'ISOR':
-                delta3 = delta + 0.2 * direction
-                wl_syn3, fl_syn3 = autok(param1, delta3, window)
-            elif tana == 'ISOR':
-                delta3 = _isor_middle_ratio(delta, delta2, direction)
-                wl_syn3, fl_syn3 = autok(param1, delta3, window)
-
-            # Prepare the final arrays.
-            deltas = [delta, delta3, delta2]
-            spectra = [fl_syn1, fl_syn3, fl_syn2]
-
+        if tana == 'ISOR':
+            # NEW (1.9.3): the ratios next to the starting one, also below 1 (before: at most three more synthetics chosen
+            # from the area of the line, not below 1)
+            delta_arr = abu = isor_first_grid(delta)
+            spectra = [autok(param1, ratio, window) for ratio in delta_arr]
+            wl_syn, fl_syn_tmp = spectra[0][0], [f for _, f in spectra]     # the same wavelengths for all
         else:
-            # NOT CONVERGED: The true value is beyond delta2.
-            # Calculate two more spectra at larger steps.
-            if tana != 'ISOR':
-                delta3 = delta + 0.6 * direction
-                delta4 = delta + 0.8 * direction
-                wl_syn3, fl_syn3 = autok(param1, delta4, window) # Note: 0.8 is calculated first
-                wl_syn4, fl_syn4 = autok(param1, delta3, window)
-            elif tana == 'ISOR':
-                delta3 = delta - 30 * direction
-                delta4 = delta - 40 * direction
-                delta3 = max(delta3, 3)
-                delta4 = max(delta4, 1)
-                if delta2 == 5:
-                    delta3 = 3
-                    delta4 = 1
-                wl_syn3, fl_syn3 = autok(param1, delta4, window) # Note: 0.8 is calculated first
-                wl_syn4, fl_syn4 = autok(param1, delta3, window)
-
-
-            # Prepare the final arrays.
-            deltas = [delta2, delta3, delta4]
-            spectra = [fl_syn2, fl_syn4, fl_syn3]
-
-        # 5. Final assignment of results, sorted by abundance.
-        sort_indices = np.argsort(deltas)
-        delta_arr = np.array(deltas)[sort_indices]
-
-        if tana != 'ISOR':
-            abu = abu0 + (delta_arr - delta) # Calculate final abundances based on the initial one
-        elif tana == 'ISOR':
-            abu = delta_arr
-
-        # The base wavelength grid is the same for all spectra
-        wl_syn = wl_syn1
-        # Sort the spectra to match the sorted deltas
-        fl_syn_tmp = tuple(np.array(spectra)[sort_indices])
-        fl_syn_nb = [flux_array * u.count for flux_array in fl_syn_tmp]
+            delta_arr, abu, wl_syn, fl_syn_tmp = first_abundances()
+        fl_syn_nb = [getattr(flux_array, 'value', flux_array) * u.count for flux_array in fl_syn_tmp]
 
         ### broadening the original spectra to the given resolution
         # FIX (1.9.1): no AUTO_RES in the parameter-error reruns (res_fit): before, the resolution was estimated
@@ -473,6 +428,28 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
         plotter.write_log(path_plot_file, filename)
         plotter.close()
 
+    def keep_better_resolution():
+        """NEW (1.9.3): with AUTO_RES, the resolution estimated from the line is kept only if its best fit is better than that
+        with the input one (smaller chi2); otherwise the input resolution is used again. Before, it was
+        always kept: a blended line looks broader, and its fit became worse. Returns True if the resolution was changed back."""
+        nonlocal resol, fl_syn_br
+        if cfg.grid == 'y' or not tana.startswith(ABU_KEYS) or res_fit is not None or resol == res_input:
+            return False
+        print(f'AUTO_RES: line {line:.3f}: fit with the input resolution, for comparison')
+        res_line, fl_line = resol, fl_syn_br
+        resol, param1['res'] = res_input, res_input
+        fl_syn_br = tuple(convolve_gauss2(wl_syn, f, res_input) for f in fl_syn_nb)
+        chi_input = perform_analysis(wvl, flux, fit1, fit2, wv_left, wv_right, 'rrr', wl_syn, fl_syn_br, abu, param1, **arg_extra)[3]
+        if np.min(chi_input) < np.min(chi):
+            print(f'AUTO_RES: the fit with res = {res_line} is not better: kept res = {res_input}\n')
+            return True
+        resol, param1['res'], fl_syn_br = res_line, res_line, fl_line
+        return False
+
+    def at_last_ratio(direction):
+        """True for an ISOR line at the end of the search (synthetic with only one of the two isotopes)."""
+        return tana == 'ISOR' and direction is not None and isor_next(abu[-1 if direction == 'up' else 0], direction) is None
+
     def final_ew_and_mc():
         """EW, EP, log gf and slope of the curve of growth of the line (from K2; in grid mode the
         fitted EW and no slope) and the Monte Carlo error. Only for the nominal fit (save_plot): the
@@ -502,7 +479,7 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
 
     def classify_isor():
         """NEW (1.8.0): an ISOR line after the final fit is a measurement, a lower limit (minor isotope
-        not detected) or an upper limit (chi2 minimum at the ratio 1), see fitting.isor_limit; for a
+        not detected) or an upper limit (lighter isotope not detected), see fitting.isor_limit; for a
         limit, abu_fin becomes its value (99.99 if rejected) and the plot shows it. 'D' for the other
         keywords, the parameter-error reruns and the grid mode (no sensitivity)."""
         nonlocal abu_fin
@@ -514,9 +491,9 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             abu_fin = value
             sign = '>' if limit == 'LL' else '<'
             print(f"Line {line:.3f}: minor isotope fraction {x:.4f} +- {ex:.4f} ({x / ex:.1f} sigma, ISOR_NSIG = {cfg.isor_nsig:g}): "
-                  + (f"ratio {sign} {value:.0f} ({'lower' if limit == 'LL' else 'upper'} limit)" if value != 99.99
+                  + (f"ratio {sign} {isor_text(value)} ({'lower' if limit == 'LL' else 'upper'} limit)" if value != 99.99
                      else "the lower limit is below 1: line rejected"))
-            plot_data.update({"isor_label": f"ISOR ({elem}) {sign} {value:.0f}" if value != 99.99 else f"ISOR ({elem}): rejected"})
+            plot_data.update({"isor_label": f"ISOR ({elem}) {sign} {isor_text(value)}" if value != 99.99 else f"ISOR ({elem}): rejected"})
             show(plot_data)
         return limit
 
@@ -539,10 +516,14 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
         first_plot = rot_data
     plotter = PlotManager(star_title=name_title, tana=tana) if (cfg.inter == 'y' or save_plot) else NullPlotter()   # SPEED
     show(first_plot)
+    if cfg.inter == 'y' and keep_better_resolution():       # (automatic mode: after the search of the minimum)
+        resol_orig, fl_syn_br_orig = resol, fl_syn_br[:]
+        refit(init_ans)
 
 
     ### INTERACTIVE MODE
     if cfg.inter == 'y':
+        edge_accepted = False
         while True:
             print('\n# ok and next line (y)' )
             if cfg.grid == 'n': print('# new fit (f)' )
@@ -559,6 +540,16 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
 
             answer = input('insert: ').lower()
 
+            # NEW (1.9.3): before, the abundance at the edge of the synthetics was accepted without a message
+            edge = _direction_of_minimum(chi) if answer == 'y' and tana.startswith(ABU_KEYS) else None
+            if edge and not at_last_ratio(edge) and not edge_accepted:
+                print(f"WARNING: the chi2 minimum is at the {'highest' if edge == 'up' else 'lowest'} value of the synthetic spectra: this is not the "
+                      + ('best fit. New synthetic (f), rule out the line (r)' if cfg.grid == 'n' else 'best fit. Rule out the line (r)')
+                      + ', or y again to accept it as it is.\n')
+                edge_accepted = True
+                continue
+            edge_accepted = False
+
             if answer not in ['c', 'r', 'y', 'f1', 'f2', 'wa', 'res', 'i', 'e', 'dw', 'aw', 'f', 'f3', 'f4']:
                 print('Wrong option.\n')
                 continue
@@ -566,6 +557,7 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             if answer == 'c':
                 cshift = get_type_input('new continuum value: ', float, lambda v: v > 0, 'The value must be positive.')
                 flux = flux*cshift
+                cont_factor *= cshift
                 refit(answer)
 
             elif answer == 'f1':
@@ -607,6 +599,8 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
             elif answer == 'wa':
                 wv_shift = get_type_input('new wv shift: ', float)
                 wvl = wvl - wv_shift
+                if cfg.type_norm == 2:              # FIX (1.9.3): as for the local RV correction
+                    flux = normalize_again()
                 refit(answer)
 
             elif answer == 'res' and (tana.startswith(ABU_KEYS) or tana == 'ROTAT'):
@@ -633,8 +627,7 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
                 wv_left = np.delete(wv_left, wtd - 1)
                 wv_right = np.delete(wv_right, wtd - 1)
 
-                flux = flux_orig
-                flux = norm2(wv_left, wv_right, wvl, flux, fl_syn_norm2)
+                flux = normalize_again()            # FIX (1.9.3): also with the factor of the command c (before, lost)
                 refit(answer)
 
             elif answer == 'aw' and cfg.type_norm == 2:
@@ -642,19 +635,14 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
                 new_wv_right = get_type_input('new right window: ', float, lambda v: v > new_wv_left,
                                               'The right edge must be larger than the left edge.')
 
-                flux = flux_orig
-
-                new_islands_left, new_islands_right = find_clipped_regions([new_wv_left], [new_wv_right], wvl, flux)
-
-                wv_left = np.append(wv_left, new_islands_left)
-                wv_right = np.append(wv_right, new_islands_right)
-
-                # 3. Sort the windows
-                ind_sort = np.argsort(wv_left)
-                wv_left = wv_left[ind_sort]
-                wv_right = wv_right[ind_sort]
-
-                flux = norm2(wv_left, wv_right, wvl, flux, fl_syn_norm2)
+                new_left, new_right = find_clipped_regions([new_wv_left], [new_wv_right], wvl, flux_orig)
+                if len(new_left) == 0:
+                    print('No pixels of the spectrum in this window: not added.\n')
+                    continue
+                # FIX (1.9.3): in order, and merged with the windows it overlaps. Before, a window already present
+                # stopped the analysis of the line with an error
+                wv_left, wv_right = merge_windows(np.append(wv_left, new_left), np.append(wv_right, new_right))
+                flux = normalize_again()
                 refit(answer)
 
             elif answer in ['aw', 'dw'] and cfg.type_norm != 2:
@@ -668,19 +656,14 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
 
             elif answer == 'f' and cfg.grid == 'n' and tana != 'ROTAT':
                 # new synthetic beyond the edge of the grid where the chi2 decreases, as in the automatic
-                # mode (same helper: steps of 0.2 dex, or 10 for ISOR, which cannot go below 1)
-                if chi[-1] <= chi[-2]:
-                    direction = 'up'
-                elif chi[0] <= chi[1]:
-                    direction = 'down'
-                else:
-                    direction = None
+                # mode (same helper: steps of 0.2 dex, or the ratios of the search for ISOR)
+                direction = _direction_of_minimum(chi)
 
                 if direction is None:
                     # the minimum is already inside the grid: no new synthetic (before, one was computed and not used)
                     print('The chi2 minimum is already inside the grid: no new synthetic spectrum needed.\n')
-                elif _isor_at_lower_bound(direction, abu, tana):
-                    print('The isotopic ratio cannot be lower than 1: no new synthetic spectrum.\n')
+                elif at_last_ratio(direction):
+                    print('Only one of the two isotopes in the last synthetic: no new synthetic spectrum.\n')
                 else:
                     abu, delta_arr, fl_syn_br, wl_syn, fl_syn_nb = _update_grid_step(direction, abu, delta_arr, fl_syn_br, param1, window, resol, tana, fl_syn_nb=fl_syn_nb)
                 refit(answer)
@@ -692,6 +675,7 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
                 delta_arr = delta_arr_orig
                 arg_extra = kwargs.copy()
                 param1['res'] = resol
+                cont_factor = 1.0
 
                 if tana.startswith(ABU_KEYS) and cfg.grid == 'y':
                     wl_syn, fl_syn_br, _ = readsyn(sss, resol, line)
@@ -750,70 +734,68 @@ def measure_line(wvl, flux, sss, fit1, fit2, elem, param1, name_star, abu, wv_le
         iterations = 0
         answer = 'rrr'
 
-        ### check for ISOR = 1
-        skip_loop = False
-
-        if tana == 'ISOR' and (abu_fin == 1 or len(chi) < 2):
-            skip_loop = True
-
+        skip_loop = False       # ISOR: True if the best fit has only one of the two isotopes
 
         # FIX (1.9.1): the abundances up to LIMIT_ABU from the initial one, on both sides. Before, a number of
-        # steps (limit_iter, still used for ISOR): a search started on the wrong side of the initial
+        # steps (limit_iter): a search started on the wrong side of the initial
         # abundance stopped 1.2 dex before the limit
-        limit_iter = cfg.limit_iter if tana == 'ISOR' else 10 * cfg.limit_abu       # (never reached by a search on one side)
+        # ISOR: all the ratios of the search (1.9.3)
+        limit_iter = 2 * len(ISOR_RATIOS) if tana == 'ISOR' else 10 * cfg.limit_abu     # (never reached by a search on one side)
 
-        while iterations < limit_iter and not skip_loop:
-            direction_to_shift = None
-            if chi[-1] <= chi[-2]:
-                direction_to_shift = 'up'
-            elif chi[0] <= chi[1]:
-                direction_to_shift = 'down'
+        for _ in range(2):          # once more if AUTO_RES goes back to the input resolution (1.9.3)
+            while iterations < limit_iter and not skip_loop:
+                direction_to_shift = _direction_of_minimum(chi)
 
-            # If the minimum is in the middle, we have converged.
-            if direction_to_shift is None:
+                # If the minimum is in the middle, we have converged.
+                if direction_to_shift is None:
+                    break
+                # ISOR: only one of the two isotopes: the final fit gives a limit (classify_isor)
+                if at_last_ratio(direction_to_shift):
+                    skip_loop = True
+                    break
+                if tana != 'ISOR' and (delta_arr[-1] if direction_to_shift == 'up' else -delta_arr[0]) > (
+                        cfg.limit_abu + (delta if direction_to_shift == 'up' else -delta) - 0.1):
+                    break
+
+                abu, delta_arr, fl_syn_br, wl_syn, fl_syn_nb = _update_grid_step(
+                    direction_to_shift, abu, delta_arr, fl_syn_br, param1, window, resol, tana, fl_syn_nb=fl_syn_nb)
+
+                # Recalculate chi-squared with the new grid
+                refit(answer)
+
+                iterations += 1
+
+            if not keep_better_resolution():
                 break
-            # ISOR: the ratio 1 reached, as the check above
-            if _isor_at_lower_bound(direction_to_shift, abu, tana):
-                skip_loop = True
-                break
-            if tana != 'ISOR' and (delta_arr[-1] if direction_to_shift == 'up' else -delta_arr[0]) > (
-                    cfg.limit_abu + (delta if direction_to_shift == 'up' else -delta) - 0.1):
-                break
-
-            abu, delta_arr, fl_syn_br, wl_syn = _update_grid_step(direction_to_shift, abu, delta_arr, fl_syn_br, param1, window, resol, tana)
-
-            # Recalculate chi-squared with the new grid
+            iterations, skip_loop = 0, False
             refit(answer)
-
-            iterations += 1
-
 
         # --- Final Return Block (handles both convergence and limit reached) ---
         # FIX: decide on convergence, not on the iteration counter. Before, a line whose chi2
         # minimum became bracketed exactly at the last allowed step was flagged as out of limit.
-        converged = skip_loop or not (chi[-1] <= chi[-2] or chi[0] <= chi[1])
-        # NEW (1.8.0): an ISOR line whose chi2 still decreases towards higher ratios may have an
-        # undetected minor isotope: final fit at the largest ratio reached, and a lower limit if its
-        # sensitivity says so (classify_isor); otherwise rejected, as before
-        isor_up = tana == 'ISOR' and not converged and chi[-1] <= chi[-2] and save_flag == 'y'
-        limit = 'D'
-        if isor_up:
-            refit('y')
-            limit = classify_isor()
-        if not converged and limit != 'LL':
+        converged = skip_loop or _direction_of_minimum(chi) is None
+        if not converged:
             plot_data.update({"abu_fin": 99.99})
             show(plot_data)
             if save_flag == 'y':
                 save_line_plot()
 
             print('---')
-            print('Out of limit of calculation\n')
+            print(f'Line {line:.3f}: out of limit of calculation (no chi2 minimum within {cfg.limit_abu} dex of the starting abundance, LIMIT_ABU)\n')
             return _rejected_result()
         else:
             # final fit (with the synthetics at +-0.2 dex from the best fit for the plot)
-            if not isor_up:
-                refit('y')
-                limit = classify_isor()             # NEW (1.8.0)
+            refit('y')
+            limit = classify_isor()                 # NEW (1.8.0)
+            if skip_loop and limit == 'D':
+                # (1.9.3) the best fit has only one of the two isotopes, but there is no limit (ISOR_NSIG = 0, or no
+                # sensitivity): the ratio of the last synthetic is not a measurement
+                plot_data.update({"abu_fin": 99.99, "isor_label": f"ISOR ({elem}): rejected"})
+                show(plot_data)
+                if save_flag == 'y':
+                    save_line_plot()
+                print(f'Line {line:.3f}: only one of the two isotopes in the best fit, and no limit: line rejected\n')
+                return _rejected_result()
             if save_flag == 'y':
                 save_line_plot()
             ew_k2, EP, loggf, slope, abu_err_mc = final_ew_and_mc()

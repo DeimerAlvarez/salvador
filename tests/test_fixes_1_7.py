@@ -7,7 +7,6 @@ import pytest
 import salvador.k2_interface as k2i
 from conftest import EXPECTED_SUBSET, prepare_subset, run_salvador, set_keyword
 from salvador.elements import abu_absolute, abundance_link, define_abu0, model_abundances
-from salvador.line_analysis import _isor_at_lower_bound, _isor_middle_ratio
 from salvador.summary import star_abundance_rows
 
 STAR = 'M54_HR18_1500138'
@@ -70,34 +69,11 @@ def test_solar_ref_changes_only_the_ratios(tmp_path):
     expected = {row[1]: row for row in rows(EXPECTED_SUBSET / 'abundance_final.txt')}
     assert {code: row[7] for code, row in final.items()} == {code: row[7] for code, row in expected.items()}
     # 1.7.1: [Ti/Fe] 0.25 -> 0.26 (A(Ti) +0.01 dex, see test_keywords)
-    assert {code: row[3] for code, row in final.items()} == {'26.00': '-1.35', '22.00': '0.26', '26.01': '-1.61', '28.00': '-0.34'}
+    # 1.9.3 (new continuum): A(Fe) +0.01, A(Ti) -0.07 dex
+    assert {code: row[3] for code, row in final.items()} == {'26.00': '-1.34', '22.00': '0.18', '26.01': '-1.61', '28.00': '-0.35'}
 
 
-# ------------------------------------------------------------------------- ISOR
-@pytest.mark.parametrize('start, direction, middle', [
-    (7, 1, 6),          # FIX: before 7: the grid 7, 7, 5 stopped the fit with an error
-    (6, 1, 7), (10, 1, 7), (20, 1, 7), (30, 1, 20), (5, -1, 15), (7, -1, 17),     # as before
-])
-def test_isor_middle_ratio(start, direction, middle):
-    assert _isor_middle_ratio(start, max(start - 20 * direction, 5), direction) == middle
-
-
-def test_isor_first_grid_has_three_different_ratios():
-    for start in range(1, 61):
-        for direction in (1, -1):
-            second = max(start - 20 * direction, 5)
-            if second != start:         # otherwise the line cannot be between the two synthetics
-                assert len({start, second, _isor_middle_ratio(start, second, direction)}) == 3
-
-
-def test_isor_lower_bound():
-    # FIX: no new synthetic below the ratio 1 (before: a second one with ratio 1 stopped the fit)
-    assert _isor_at_lower_bound('down', np.array([1.0, 5.0, 7.0]), 'ISOR')
-    assert not _isor_at_lower_bound('down', np.array([3.0, 5.0, 7.0]), 'ISOR')
-    assert not _isor_at_lower_bound('up', np.array([1.0, 5.0, 7.0]), 'ISOR')
-    assert not _isor_at_lower_bound('down', np.array([1.0, 1.2, 1.4]), 'ABU')
-
-
+# ISOR (1.9.3: the first ratios and the lower end of the search are in test_fixes_1_9_3.py)
 # ------------------------------------------------------------------------- linelist.xkur, OBS
 def test_missing_linelist_xkur_stops_before_k2(tmp_path):
     # FIX: before, K2 computed synthetics without lines: every line was 'Out of limit' (99.99)

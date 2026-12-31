@@ -228,8 +228,11 @@ def test_warning_for_windows_on_one_side(capsys):
     cli._norm2_window_warning(7500.0, np.array([7400.0, 7450.0]), np.array([7401.0, 7451.0]))
     out = capsys.readouterr().out
     assert 'right side' in out and 'left side' not in out
-    cli._norm2_window_warning(7500.0, np.array([7400.0, 7550.0]), np.array([7401.0, 7551.0]))
+    cli._norm2_window_warning(7500.0, np.array([7400.0, 7505.0]), np.array([7401.0, 7506.0]))
     assert capsys.readouterr().out == ''
+    # 1.9.3: also when the nearest window is more than 10 A away
+    cli._norm2_window_warning(7500.0, np.array([7400.0, 7550.0]), np.array([7401.0, 7551.0]))
+    assert 'the nearest continuum window is 50 A away' in capsys.readouterr().out
 
 
 # ------------------------------------------------------------------ 21) interactive and PDF order

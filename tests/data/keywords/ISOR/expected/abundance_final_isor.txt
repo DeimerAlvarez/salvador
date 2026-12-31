@@ -10,5 +10,5 @@
 #X, E_X		= fraction of the minor isotope, 1/(ISOR + 1): weighted mean of all the lines, and its total error 
 #--------------------------------------------------------------------------------------------------------------
 #STAR                            CODE  N_LIN   ISOR  ERROR  E_INT  E_PARAM  LIM        X      E_X
-CS29497-034_C_rv                 6.00      1      4      1      1    999    D   0.1859   0.0210
+CS29497-034_C_rv                 6.00      1   5.42   0.89   0.89    999    D   0.1558   0.0216
 #---------------------------------------
